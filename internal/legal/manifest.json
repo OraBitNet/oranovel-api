@@ -1,0 +1,18 @@
+{
+  "terms": [
+    {
+      "version": "1.2",
+      "effective_at": "2026-12-01T00:00:00+08:00",
+      "file": "terms-1.2.md",
+      "sha256": "faa3b5c809f184ddb5c9612b157dff4f666b5cbce7976b94c6e8664c1487d613"
+    }
+  ],
+  "privacy": [
+    {
+      "version": "1.1",
+      "effective_at": "2026-12-01T00:00:00+08:00",
+      "file": "privacy-1.1.md",
+      "sha256": "4d1be63238d11dc5e81cabbedce2f4daef5bf1702d40d9243a7d0610bc4c70b8"
+    }
+  ]
+}

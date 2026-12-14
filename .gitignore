@@ -1,0 +1,34 @@
+# Binaries and build output
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go
+vendor/
+*.test
+*.out
+coverage.*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local data
+/data/
+/uploads/
+*.db
+*.sqlite
+
+# Tooling
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# 发行产物
+/.build-*/

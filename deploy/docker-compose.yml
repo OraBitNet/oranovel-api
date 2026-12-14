@@ -1,0 +1,30 @@
+name: oranovel
+
+x-api-service: &api-service
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      VERSION: ${ORANOVEL_VERSION:-dev}
+      BUILD_PROXY: ${BUILD_PROXY:-}
+  restart: unless-stopped
+  env_file:
+    - .env
+  volumes:
+    - noveldata:/data
+
+services:
+  api:
+    <<: *api-service
+    ports:
+      - "127.0.0.1:8080:8080"
+    command: ["serve"]
+
+  api-worker:
+    <<: *api-service
+    command: ["worker"]
+    healthcheck:
+      disable: true
+
+volumes:
+  noveldata:

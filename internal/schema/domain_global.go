@@ -1,0 +1,298 @@
+package schema
+
+// globalDomain：站点基础信息、SEO、邮件、安全与自定义代码。
+func globalDomain() *Domain {
+	return &Domain{
+		Key:   "global",
+		Title: "全局&功能",
+		Sections: map[string]*Section{
+			"common": {
+				Key: "common", Title: "常用功能", Version: "1.1.0",
+				Groups: []Group{
+					{Key: "site", Title: "站点信息", Fields: []Field{
+						inputField("site_name", "站点名称", "OraBit", "显示在浏览器标题与页头。"),
+						inputField("site_description", "站点描述", "", "用于默认 SEO 描述。"),
+						inputField("site_keywords", "站点关键词", "", "英文逗号分隔。"),
+						inputField("site_url", "站点地址", "", "对外访问地址，必须带 https://。"),
+						inputField("site_timezone", "站点时区", "Asia/Shanghai", "影响订单超时、提现日窗口与业务编号。"),
+						inputField("site_logo", "站点 LOGO", "/static/brand/logo.png",
+							"页头品牌图，填图片地址；留空使用站点名首字方块。建议横版、透明背景。"),
+						inputField("site_favicon", "站点图标", "/static/brand/favicon.png",
+							"浏览器标签页图标，填图片地址；建议 64×64 的 PNG 或 ICO。"),
+						selectField("theme_mode", "默认主题", "system", []Option{
+							{Label: "跟随系统", Value: "system"},
+							{Label: "浅色", Value: "light"},
+							{Label: "深色", Value: "dark"},
+						}, ""),
+					}},
+					{Key: "display", Title: "展示设置", Fields: []Field{
+						switchField("show_sales", "显示销量", true, "资源卡片是否展示销量。"),
+						switchField("show_views", "显示浏览量", true, ""),
+					}},
+				},
+			},
+			"seo": {
+				Key: "seo", Title: "SEO优化", Version: "1.0.0",
+				Groups: []Group{
+					{Key: "title", Title: "标题与描述", Fields: []Field{
+						inputField("title_template", "标题模板", "{title} - {site_name}", "支持 {title}、{site_name}、{category}。"),
+						textareaField("default_description", "默认描述", "", 3, "文章未填写描述时使用。"),
+						switchField("enable_sitemap", "生成 sitemap.xml", true, ""),
+						switchField("enable_robots", "生成 robots.txt", true, ""),
+					}},
+					{Key: "social", Title: "社交分享", Fields: []Field{
+						inputField("og_image", "默认分享图", "", "建议 1200x630。"),
+						switchField("enable_json_ld", "输出结构化数据", true, "文章 Article、资源 Product。"),
+					}},
+				},
+			},
+			"email": {
+				Key: "email", Title: "Email邮件", Version: "1.0.0", Secret: true,
+				Groups: []Group{
+					{Key: "smtp", Title: "SMTP 发信", Fields: []Field{
+						switchField("enabled", "启用 SMTP", false, "关闭时邮件写入日志不发送（开发环境）。"),
+						inputField("host", "SMTP 主机", "", "如 smtp.qq.com。"),
+						numberField("port", "端口", 465, 1, 65535, "465 为 SSL，587 为 STARTTLS。"),
+						inputField("username", "用户名", "", ""),
+						Field{Key: "password", Label: "密码/授权码", Type: "input", Secret: true, Help: "保存后只显示掩码。"},
+						inputField("from", "发信地址", "", ""),
+						inputField("from_name", "发信人名称", "OraBit", ""),
+						selectField("encryption", "加密方式", "ssl", []Option{
+							{Label: "SSL", Value: "ssl"},
+							{Label: "STARTTLS", Value: "starttls"},
+							{Label: "无", Value: "none"},
+						}, ""),
+					}},
+				},
+			},
+			"custom-code": {
+				Key: "custom-code", Title: "自定义代码", Version: "1.0.0",
+				Groups: []Group{
+					{Key: "head", Title: "页头代码", Fields: []Field{
+						textareaField("head_code", "注入 <head> 的 HTML", "", 6, "统计脚本、验证标签等。"),
+					}},
+					{Key: "footer", Title: "页脚代码", Fields: []Field{
+						textareaField("footer_code", "注入 </body> 前的 HTML", "", 6, ""),
+						textareaField("custom_css", "自定义 CSS", "", 6, ""),
+					}},
+				},
+			},
+			"share": {
+				Key: "share", Title: "社交分享", Version: "1.0.0",
+				Groups: []Group{
+					{Key: "platforms", Title: "分享平台", Fields: []Field{
+						switchField("wechat", "微信", true, ""),
+						switchField("weibo", "微博", true, ""),
+						switchField("qq", "QQ", true, ""),
+						switchField("copy_link", "复制链接", true, ""),
+					}},
+				},
+			},
+			"layout": {
+				Key: "layout", Title: "显示&布局", Version: "1.2.0",
+				Groups: []Group{
+					{Key: "container", Title: "布局", Fields: []Field{
+						selectField("container_width", "内容宽度", "1152", []Option{
+							{Label: "窄 (960px)", Value: "960"},
+							{Label: "标准 (1152px)", Value: "1152"},
+							{Label: "宽 (1320px)", Value: "1320"},
+						}, ""),
+						selectField("card_style", "卡片风格", "soft", []Option{
+							{Label: "柔和阴影", Value: "soft"},
+							{Label: "描边", Value: "outline"},
+							{Label: "扁平", Value: "flat"},
+						}, ""),
+						colorField("brand_color", "品牌色", "#059669", "站点主色。取色器写入大写十六进制。"),
+					}},
+					{Key: "footer", Title: "页脚", Desc: "页脚样式与链接。链接列表留空时按站点导航自动生成。", Fields: []Field{
+						selectField("footer_variant", "页脚样式", "columns", []Option{
+							{Label: "Columns · 链接分栏", Value: "columns"},
+							{Label: "Minimal · 单行", Value: "minimal"},
+							{Label: "Logo · 大标收尾", Value: "logo"},
+						}, "Columns 并列展示链接分栏，Minimal 是一行安静页脚，Logo 在页面底部收一枚超大渐隐标记。"),
+						textareaField("footer_tagline", "页脚标语", "", 2, "显示在站点名下方的一句话，留空则不显示。"),
+						inputField("footer_mark_url", "大标记图片", "", "Logo 样式底部的大图形。可填图片地址（/uploads/... 或 https://...），留空使用内置拱形标记。"),
+						inputField("footer_copyright", "版权文案", "", "替换默认的「© 年份 站点名」，可填备案号等；留空使用默认。"),
+						{Key: "footer_links", Label: "页脚链接（可选）", Type: "list", Default: []any{}, Fields: []Field{
+							{Key: "label", Label: "链接文字", Type: "input"},
+							{Key: "href", Label: "链接地址", Type: "input", Help: "站内路径（/books）或完整 https:// 地址。"},
+							{Key: "column", Label: "所属分栏", Type: "input", Placeholder: "浏览", Help: "相同分栏名的链接归为一栏；留空归入「更多」。"},
+						}},
+					}},
+				},
+			},
+			"search": {
+				Key: "search", Title: "站内搜索", Version: "1.0.0",
+				Groups: []Group{
+					{Key: "basic", Title: "搜索设置", Fields: []Field{
+						switchField("enabled", "启用站内搜索", true, ""),
+						numberField("min_length", "最短关键词长度", 2, 1, 20, ""),
+						switchField("highlight", "高亮关键词", true, ""),
+					}},
+					{Key: "meilisearch", Title: "MeiliSearch 引擎", Fields: []Field{
+						switchField("meili_enabled", "启用 MeiliSearch", false,
+							"关闭或未配置时使用 PostgreSQL 全文检索（论坛/文章均可搜索）。"),
+						inputField("meili_host", "服务地址", "", "例如 http://127.0.0.1:7700。"),
+						Field{Key: "meili_api_key", Label: "API Key", Type: "input", Secret: true,
+							Help: "需要索引与搜索权限；保存后只显示掩码。"},
+						inputField("meili_index_prefix", "索引前缀", "oranovel",
+							"多站点共用一个实例时用于隔离，例如 site1。"),
+					}},
+				},
+			},
+			"storage": {
+				Key: "storage", Title: "对象存储", Version: "1.0.0", Secret: true,
+				Groups: []Group{
+					{Key: "driver", Title: "存储驱动", Fields: []Field{
+						selectField("driver", "存储驱动", "local", []Option{
+							{Label: "本地磁盘", Value: "local"},
+							{Label: "S3 兼容", Value: "s3"},
+						}, "本地磁盘多机部署时各节点互相看不到文件；多机请用 S3 兼容存储。"),
+						inputField("public_base_url", "公开访问前缀", "",
+							"S3 公开桶的访问域名（通常接 CDN），例如 https://cdn.example.com。留空时走本站 /uploads 反代。"),
+					}},
+					{Key: "s3", Title: "S3 兼容存储", Desc: "仅当存储驱动选为 S3 时生效。", Fields: []Field{
+						withDepends(inputField("endpoint", "服务端点", "",
+							"例如 https://s3.example.com；MinIO 一般填 http://host:9000。"), "driver", "s3"),
+						withDepends(inputField("bucket", "私有桶", "",
+							"付费附件、交付文件写这里，绝不能开放匿名读。"), "driver", "s3"),
+						withDepends(inputField("public_bucket", "公开桶", "",
+							"封面等公开文件写这里，需开放匿名读。留空则与私有桶共用，此时私有对象也会公开，不推荐。"), "driver", "s3"),
+						withDepends(inputField("region", "区域", "us-east-1",
+							"AWS 填真实区域；自建或兼容服务通常留默认。"), "driver", "s3"),
+						withDepends(Field{Key: "access_key", Label: "Access Key", Type: "input", Secret: true,
+							Help: "保存后只显示掩码。"}, "driver", "s3"),
+						withDepends(Field{Key: "secret_key", Label: "Secret Key", Type: "input", Secret: true,
+							Help: "保存后只显示掩码。"}, "driver", "s3"),
+						withDepends(switchField("force_path_style", "使用 Path Style", false,
+							"MinIO 与多数自建 S3 需要开启；AWS、OSS、COS 一般关闭。"), "driver", "s3"),
+					}},
+				},
+			},
+			"tts": {
+				Key: "tts", Title: "听书合成", Version: "2.1.0", Secret: true,
+				Groups: []Group{
+					{Key: "provider", Title: "合成服务", Fields: []Field{
+						switchField("enabled", "启用听书", false,
+							"关闭时作者与管理员都无法触发生成，读者侧也不会出现可播放音频。"),
+						withDepends(selectField("provider", "服务商", "openai_compatible", []Option{
+							{Label: "OpenAI 兼容接口", Value: "openai_compatible"},
+							{Label: "Azure 语音（微软）", Value: "azure"},
+							{Label: "ElevenLabs", Value: "elevenlabs"},
+							{Label: "MiniMax 海螺", Value: "minimax"},
+							{Label: "火山引擎豆包", Value: "volcano"},
+							{Label: "小米 MiMo TTS", Value: "mimo"},
+						}, "各家的接口、鉴权与音色体系互不兼容，切换后只显示该服务商需要的参数。"), "enabled", true),
+					}},
+					{Key: "openai", Title: "OpenAI 兼容参数",
+						Desc: "OpenAI 官方、StepFun 与多数中转服务都使用 POST /audio/speech；换服务商通常只改地址、模型和音色。",
+						Fields: []Field{
+							withAllDepends(Field{Key: "base_url", Label: "服务地址", Type: "input",
+								Default:     "https://api.openai.com/v1",
+								Placeholder: "https://api.stepfun.com/step_plan/v1",
+								Help:        "OpenAI 填 https://api.openai.com/v1；StepFun 填 https://api.stepfun.com/step_plan/v1；中转或本地服务按其文档填写（含版本段）。"}, enabledDep(), providerDep("openai_compatible")),
+							withAllDepends(Field{Key: "api_key", Label: "API Key", Type: "input", Secret: true,
+								Help: "以 Bearer 方式发送；保存后只显示掩码。"}, enabledDep(), providerDep("openai_compatible")),
+							withAllDepends(Field{Key: "model", Label: "模型", Type: "input",
+								Default:     "tts-1",
+								Placeholder: "服务商文档里的模型名",
+								Help:        "OpenAI 常见 tts-1 / tts-1-hd / gpt-4o-mini-tts；StepFun 填 stepaudio-2.5-tts。"}, enabledDep(), providerDep("openai_compatible")),
+							withAllDepends(Field{Key: "voice", Label: "音色 ID", Type: "input",
+								Default:     "alloy",
+								Placeholder: "服务商文档里的 voice_id",
+								Help:        "OpenAI 官方固定枚举 alloy / ash / ballad / coral / echo / fable / nova / onyx / sage / shimmer / verse；StepFun 可点下方「获取官方音色」；中转服务按其文档填写。"}, enabledDep(), providerDep("openai_compatible")),
+							withAllDepends(selectField("format", "音频格式", "mp3", []Option{
+								{Label: "MP3", Value: "mp3"},
+								{Label: "WAV", Value: "wav"},
+								{Label: "Opus", Value: "opus"},
+								{Label: "AAC", Value: "aac"},
+							}, "浏览器兼容性最好的是 MP3；其他服务商固定输出 MP3。"), enabledDep(), providerDep("openai_compatible")),
+						}},
+					{Key: "azure", Title: "Azure 语音", Fields: []Field{
+						withAllDepends(Field{Key: "azure_region", Label: "区域", Type: "input",
+							Placeholder: "eastasia",
+							Help:        "区域短名，决定接入点 https://{region}.tts.speech.microsoft.com，例如 eastasia、eastus。"}, enabledDep(), providerDep("azure")),
+						withAllDepends(Field{Key: "azure_key", Label: "语音 Key", Type: "input", Secret: true,
+							Help: "Azure 门户里语音资源的密钥；保存后只显示掩码。"}, enabledDep(), providerDep("azure")),
+						withAllDepends(Field{Key: "azure_voice", Label: "音色 ID", Type: "input",
+							Default:     "zh-CN-XiaoxiaoNeural",
+							Placeholder: "zh-CN-XiaoxiaoNeural",
+							Help:        "Azure 音色的 ShortName。点下方「获取官方音色」可按语言与风格搜索。"}, enabledDep(), providerDep("azure")),
+					}},
+					{Key: "elevenlabs", Title: "ElevenLabs", Fields: []Field{
+						withAllDepends(Field{Key: "elevenlabs_key", Label: "API Key", Type: "input", Secret: true,
+							Help: "控制台 Profile 里的 xi-api-key；保存后只显示掩码。"}, enabledDep(), providerDep("elevenlabs")),
+						withAllDepends(Field{Key: "elevenlabs_model", Label: "模型", Type: "input",
+							Default:     "eleven_multilingual_v2",
+							Placeholder: "eleven_multilingual_v2",
+							Help:        "默认 eleven_multilingual_v2，支持中英文；也可填 eleven_turbo_v2_5 降低成本。"}, enabledDep(), providerDep("elevenlabs")),
+						withAllDepends(Field{Key: "elevenlabs_voice", Label: "音色 ID", Type: "input",
+							Placeholder: "voice_id",
+							Help:        "控制台 Voices 页面里的 voice_id。点下方「获取官方音色」会列出账号可用音色。"}, enabledDep(), providerDep("elevenlabs")),
+					}},
+					{Key: "minimax", Title: "MiniMax 海螺", Fields: []Field{
+						withAllDepends(Field{Key: "minimax_base_url", Label: "服务地址", Type: "input",
+							Default:     "https://api.minimax.chat",
+							Placeholder: "https://api.minimax.chat",
+							Help:        "国内站 https://api.minimax.chat；海外站 https://api.minimaxi.chat。"}, enabledDep(), providerDep("minimax")),
+						withAllDepends(Field{Key: "minimax_group_id", Label: "GroupId", Type: "input",
+							Help: "控制台「账户信息」里的 GroupId，会拼在请求 query 上。"}, enabledDep(), providerDep("minimax")),
+						withAllDepends(Field{Key: "minimax_key", Label: "API Key", Type: "input", Secret: true,
+							Help: "以 Bearer 方式发送；保存后只显示掩码。"}, enabledDep(), providerDep("minimax")),
+						withAllDepends(Field{Key: "minimax_model", Label: "模型", Type: "input",
+							Default:     "speech-01-turbo",
+							Placeholder: "speech-01-turbo",
+							Help:        "如 speech-01-turbo / speech-02-hd，按账号开通的模型填写。"}, enabledDep(), providerDep("minimax")),
+						withAllDepends(Field{Key: "minimax_voice", Label: "音色 ID", Type: "input",
+							Default:     "male-qn-qingse",
+							Placeholder: "male-qn-qingse",
+							Help:        "常用系统音色可点下方「获取官方音色」选择；自建音色填控制台里的 ID。"}, enabledDep(), providerDep("minimax")),
+					}},
+					{Key: "volcano", Title: "火山引擎豆包", Fields: []Field{
+						withAllDepends(Field{Key: "volcano_app_id", Label: "AppID", Type: "input",
+							Help: "控制台语音合成应用的 AppID。"}, enabledDep(), providerDep("volcano")),
+						withAllDepends(Field{Key: "volcano_token", Label: "Access Token", Type: "input", Secret: true,
+							Help: "对应应用的 Access Token；保存后只显示掩码。"}, enabledDep(), providerDep("volcano")),
+						withAllDepends(Field{Key: "volcano_cluster", Label: "集群", Type: "input",
+							Default:     "volcano_tts",
+							Placeholder: "volcano_tts",
+							Help:        "默认 volcano_tts，按控制台开通的集群填写。"}, enabledDep(), providerDep("volcano")),
+						withAllDepends(Field{Key: "volcano_voice", Label: "音色 ID", Type: "input",
+							Default:     "zh_female_shuangkuaisisi_moon_bigtts",
+							Placeholder: "zh_female_shuangkuaisisi_moon_bigtts",
+							Help:        "控制台「音色管理」里的 voice_type。火山没有公开音色列表，填好后用下方试听确认。"}, enabledDep(), providerDep("volcano")),
+					}},
+					{Key: "mimo", Title: "小米 MiMo TTS",
+						Desc: "MiMo 走 chat completions 协议而不是 /audio/speech，音频以 base64 返回，固定输出 MP3。",
+						Fields: []Field{
+							withAllDepends(Field{Key: "mimo_base_url", Label: "服务地址", Type: "input",
+								Default:     "https://api.xiaomimimo.com/v1",
+								Placeholder: "https://api.xiaomimimo.com/v1",
+								Help:        "官方地址为 https://api.xiaomimimo.com/v1（含版本段）；合成会请求其后缀 /chat/completions。"}, enabledDep(), providerDep("mimo")),
+							withAllDepends(Field{Key: "mimo_key", Label: "API Key", Type: "input", Secret: true,
+								Help: "以 Bearer 方式发送；保存后只显示掩码。"}, enabledDep(), providerDep("mimo")),
+							withAllDepends(Field{Key: "mimo_model", Label: "模型", Type: "input",
+								Default:     "mimo-v2.5-tts",
+								Placeholder: "mimo-v2.5-tts",
+								Help:        "mimo-v2.5-tts 走内置音色；另有 -voiceclone（声音复刻）与 -voicedesign（文字生成音色），需按其文档另外传参考音频或描述，本适配器未覆盖。"}, enabledDep(), providerDep("mimo")),
+							withAllDepends(Field{Key: "mimo_voice", Label: "音色 ID", Type: "input",
+								Default:     "冰糖",
+								Placeholder: "冰糖",
+								Help:        "中文：冰糖 / 茉莉 / 苏打 / 白桦；英文：Mia / Chloe / Milo / Dean；mimo_default 随集群而异。点下方「获取官方音色」可直接选择。"}, enabledDep(), providerDep("mimo")),
+						}},
+					{Key: "advanced", Title: "合成参数", Fields: []Field{
+						withDepends(selectField("speed", "基础语速", "1", []Option{
+							{Label: "0.75 倍", Value: "0.75"},
+							{Label: "1 倍", Value: "1"},
+							{Label: "1.25 倍", Value: "1.25"},
+							{Label: "1.5 倍", Value: "1.5"},
+						}, "乘在合成请求上，各服务商按自己的语速范围换算；读者播放器里的倍速是另一回事。小米 MiMo 的接口接受语速但不生效，该字段对它只影响时长估算。"), "enabled", true),
+						withDepends(Field{Key: "chunk_chars", Label: "单次合成上限", Type: "input",
+							Placeholder: "留空按服务商默认值",
+							Help:        "每次请求最多合成多少字符（50–20000）。留空时按服务商默认：OpenAI 兼容 4000、StepFun 900、Azure / ElevenLabs / MiniMax 4000、火山 300、MiMo 300。超出会自动分段；服务商报文本超长时还会按它给出的推荐值自动下调。"}, "enabled", true),
+					}},
+				},
+			},
+		},
+	}
+}

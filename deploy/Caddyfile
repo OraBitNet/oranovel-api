@@ -1,0 +1,27 @@
+# 生产交付：由 Caddy 终结 TLS。
+#   - ORANOVEL_DOMAIN 填写真实域名时走自动 HTTPS（这里应指向 API 子域，如 api.example.com）；
+#   - 留空时只用 http://localhost 本地调试。
+# Caddy 用 {$VAR} 读取环境变量；deploy/.env 通过 env_file 注入。
+{
+	admin off
+	email {$ORANOVEL_ACME_EMAIL:admin@example.com}
+}
+
+# 本地调试入口（无域名、无证书）
+http://localhost:80, http://127.0.0.1:80 {
+	encode zstd gzip
+	reverse_proxy api:8080
+}
+
+# 正式域名：自动申请证书。ORANOVEL_DOMAIN 必须非空且可解析，否则此块会被跳过。
+https://{$ORANOVEL_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy api:8080
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

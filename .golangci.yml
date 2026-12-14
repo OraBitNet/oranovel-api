@@ -1,0 +1,30 @@
+version: "2"
+
+# 格式门禁：只强制 gofmt。
+#
+# 默认 linter 集合在现有代码上仍有 74 个既有问题（unused 24、staticcheck 23、
+# errcheck 22、ineffassign 5）。一次全开会让 `make lint` 直接变红，闸门随即被
+# 忽略，反而守不住新增改动。因此这里只保留格式化检查，其余按包逐步启用。
+#
+# 逐包收紧的做法：在下面 linters.include 里按路径开特定 linter，例如
+#   linters:
+#     default: none
+#   issues:
+#     exclude-dirs: [...]
+# 等某个包的既有问题清干净后，再把该包加入白名单。
+#
+# 注意 v2 的配置结构：gofmt / goimports 归在 formatters 段，不再写在
+# linters.enable 里（v1 写法在这里不生效，会静默只跑默认集合）。
+linters:
+  default: none
+
+formatters:
+  # simplify 必须显式关闭：它等于 `gofmt -s`，会额外改写复合字面量的冗余类型
+  # （如 []Field{Field{...}} → []Field{{...}}）。而 Makefile 的 fmt 目标用的是
+  # 裸 gofmt，不跑 -s。两者不一致时会出现「make fmt 跑完、make lint 仍红」，
+  # 闸门自相矛盾。
+  settings:
+    gofmt:
+      simplify: false
+  enable:
+    - gofmt
