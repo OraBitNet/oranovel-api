@@ -135,7 +135,7 @@ func statementWhere(f StatementFilter) (string, []any) {
 	}
 	if kw := strings.TrimSpace(f.Keyword); kw != "" {
 		like := "%" + kw + "%"
-		where += " AND (c.contract_uuid ILIKE ? OR u.display_name ILIKE ? OR u.username ILIKE ?)"
+		where += " AND (c.contract_uuid::text ILIKE ? OR u.display_name ILIKE ? OR u.username ILIKE ?)"
 		args = append(args, like, like, like)
 	}
 	return where, args
