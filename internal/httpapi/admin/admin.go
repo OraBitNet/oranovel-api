@@ -168,6 +168,25 @@ func Register(g *gin.RouterGroup, d Deps) {
 	orders.POST("/:number/refund", middleware.RequirePermission("orders.refund"), d.AdminRefundOrder)
 	orders.POST("/:number/refund-query", middleware.RequirePermission("orders.refund"), d.AdminQueryWechatRefund)
 
+	// 优惠券管理：列表、创建、编辑、删除、启停与核销记录。
+	coupons := protected.Group("/coupons",
+		requireService("优惠券服务", d.Coupons != nil),
+		middleware.RequirePermission("coupons.manage"))
+	coupons.GET("", d.AdminListCoupons)
+	coupons.POST("", d.AdminCreateCoupon)
+	coupons.PATCH("/:id", d.AdminUpdateCoupon)
+	coupons.DELETE("/:id", d.AdminDeleteCoupon)
+	coupons.POST("/:id/status", d.AdminSetCouponStatus)
+	coupons.GET("/:id/usages", d.AdminListCouponUsages)
+
+	// 兑换码管理：列表、批量生成、停用。
+	chargeCards := protected.Group("/charge-cards",
+		requireService("兑换码服务", d.ChargeCards != nil),
+		middleware.RequirePermission("charge_cards.manage"))
+	chargeCards.GET("", d.AdminListChargeCards)
+	chargeCards.POST("/batches", d.AdminCreateChargeCardBatch)
+	chargeCards.POST("/:id/disable", d.AdminDisableChargeCard)
+
 	// 小说：分类树（物化路径）、标签矩阵与作品元数据。
 	// 与 /categories（V1 文章分类）刻意分开：两者是不同的表与不同的权限域。
 	novelCats := protected.Group("/novel/categories", middleware.RequirePermission("novel.categories.manage"))

@@ -9,6 +9,7 @@ package membership
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -338,7 +339,14 @@ type BuyResult struct {
 }
 
 // Buy 购买会员套餐。余额/积分同步完成；外部网关建单等回调。
+//
+// 不带优惠券的旧签名保留给既有调用方；带券购买走 BuyWithCoupon。
 func (s *Service) Buy(ctx context.Context, userID, planID int64, method, requestKey string, gw payment.Gateway) (*BuyResult, error) {
+	return s.BuyWithCoupon(ctx, userID, planID, method, requestKey, "", gw)
+}
+
+// BuyWithCoupon 购买会员套餐并支持优惠券（仅现金网关支付可用）。
+func (s *Service) BuyWithCoupon(ctx context.Context, userID, planID int64, method, requestKey, couponCode string, gw payment.Gateway) (*BuyResult, error) {
 	if userID <= 0 {
 		return nil, httpx.Unauthorized("请先登录后再购买")
 	}
@@ -362,13 +370,16 @@ func (s *Service) Buy(ctx context.Context, userID, planID int64, method, request
 	}
 
 	if method == payment.MethodBalance || method == payment.MethodPoints {
-		return s.buyWithWallet(ctx, userID, p, method, requestKey, note)
+		return s.buyWithWallet(ctx, userID, p, method, requestKey, couponCode, note)
 	}
-	return s.buyWithGateway(ctx, userID, p, price, method, requestKey, note, gw)
+	return s.buyWithGateway(ctx, userID, p, price, method, requestKey, couponCode, note, gw)
 }
 
 func (s *Service) buyWithWallet(ctx context.Context, userID int64, p *Plan,
-	method, requestKey string, note map[string]any) (*BuyResult, error) {
+	method, requestKey, couponCode string, note map[string]any) (*BuyResult, error) {
+	if strings.TrimSpace(couponCode) != "" {
+		return nil, httpx.BadRequest("coupon_not_for_wallet", "优惠券仅支持在线支付")
+	}
 	asset := money.AssetBalance
 	if method == payment.MethodPoints {
 		asset = money.AssetPoints
@@ -429,14 +440,14 @@ func (s *Service) buyWithWallet(ctx context.Context, userID int64, p *Plan,
 }
 
 func (s *Service) buyWithGateway(ctx context.Context, userID int64, p *Plan, price int64,
-	method, requestKey string, note map[string]any, gw payment.Gateway) (*BuyResult, error) {
+	method, requestKey, couponCode string, note map[string]any, gw payment.Gateway) (*BuyResult, error) {
 	if gw == nil {
 		return nil, httpx.BadRequest("gateway_unavailable", "当前支付方式不可用")
 	}
 	order, err := s.orders.Create(ctx, payment.CreateInput{
 		UserID: userID, ProductType: payment.ProductVIP, ProductID: p.ID,
 		AmountMinor: price, Currency: "CNY", PaymentMethod: method,
-		Note: note, RequestKey: requestKey,
+		Note: note, RequestKey: requestKey, CouponCode: couponCode,
 	})
 	if err != nil {
 		return nil, err

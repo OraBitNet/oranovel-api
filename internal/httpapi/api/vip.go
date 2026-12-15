@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strings"
+
 	"github.com/gin-gonic/gin"
 
 	"git.orabit.net/orabit/oranovel-api/internal/httpapi/httpx"
@@ -51,7 +53,7 @@ func (d *Deps) MyVip(c *gin.Context) {
 
 // PurchaseVip 购买会员套餐。
 //
-// POST /me/vip/purchase  {plan_id, payment_method, request_key}
+// POST /me/vip/purchase  {plan_id, payment_method, request_key, coupon_code}
 func (d *Deps) PurchaseVip(c *gin.Context) {
 	uid := middleware.SessionUserID(c)
 	if uid <= 0 {
@@ -66,20 +68,39 @@ func (d *Deps) PurchaseVip(c *gin.Context) {
 		PlanID        int64  `json:"plan_id"`
 		PaymentMethod string `json:"payment_method"`
 		RequestKey    string `json:"request_key"`
+		CouponCode    string `json:"coupon_code"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.PlanID <= 0 {
 		httpx.Fail(c, httpx.BadRequest("invalid_payload", "参数错误"))
 		return
 	}
-	if body.PaymentMethod == "" {
-		body.PaymentMethod = payment.MethodBalance
+	// 幂等键：优先取请求体 request_key，缺失时回退到 Idempotency-Key 头。
+	// 前端写请求统一带 Idempotency-Key，这里兜底保证网关/余额两条路径都能去重。
+	requestKey := vipRequestKey(body.RequestKey, c.GetHeader("Idempotency-Key"))
+
+	method := strings.TrimSpace(body.PaymentMethod)
+	if method == "" {
+		method = payment.MethodBalance
 	}
 	var gw payment.Gateway
-	if body.PaymentMethod == payment.MethodMock {
-		g, _ := d.Gateways.Get(payment.MethodMock)
+	switch method {
+	case payment.MethodBalance, payment.MethodPoints:
+		// 余额/积分是同步扣款，不经过支付网关。
+	case payment.MethodWechat, payment.MethodAlipay, payment.MethodMock:
+		var g payment.Gateway
+		if d.Gateways != nil {
+			g, _ = d.Gateways.Get(method)
+		}
+		if g == nil || !g.Configured() {
+			httpx.Fail(c, httpx.BadRequest("method_unavailable", "当前支付方式不可用"))
+			return
+		}
 		gw = g
+	default:
+		httpx.Fail(c, httpx.BadRequest("invalid_method", "支付方式无效"))
+		return
 	}
-	res, err := d.Membership.Buy(c.Request.Context(), uid, body.PlanID, body.PaymentMethod, body.RequestKey, gw)
+	res, err := d.Membership.BuyWithCoupon(c.Request.Context(), uid, body.PlanID, method, requestKey, body.CouponCode, gw)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
@@ -94,4 +115,13 @@ func (d *Deps) PurchaseVip(c *gin.Context) {
 		"replayed":    res.Replayed,
 		"payment_url": res.PaymentURL,
 	}, msg)
+}
+
+// vipRequestKey 解析会员购买的幂等键：优先使用请求体中的 request_key，
+// 缺失时回退到 Idempotency-Key 请求头；两者都做去空格处理。
+func vipRequestKey(bodyKey, headerKey string) string {
+	if k := strings.TrimSpace(bodyKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(headerKey)
 }

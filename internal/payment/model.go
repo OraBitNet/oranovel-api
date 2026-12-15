@@ -76,6 +76,25 @@ const (
 	MethodWechat  = "wechat"
 )
 
+// 优惠券类型。fixed 为固定面额（value 为最小单位金额），percent 为折扣百分比（value 取 1–100）。
+const (
+	TypeFixed   = "fixed"
+	TypePercent = "percent"
+)
+
+// 优惠券状态。
+const (
+	StatusActive   = "active"
+	StatusDisabled = "disabled"
+)
+
+// 优惠券核销记录状态：reserved 占用 → used 已使用 / released 已释放。
+const (
+	CouponUsageStatusReserved = "reserved"
+	CouponUsageStatusUsed     = "used"
+	CouponUsageStatusReleased = "released"
+)
+
 // Order 对应 orders 表。
 type Order struct {
 	ID                   int64      `gorm:"column:id;primaryKey" json:"id"`
@@ -84,7 +103,11 @@ type Order struct {
 	UserID               int64      `gorm:"column:user_id" json:"user_id"`
 	ProductType          string     `gorm:"column:product_type" json:"product_type"`
 	ProductID            int64      `gorm:"column:product_id" json:"product_id"`
+	OriginalAmountMinor  int64      `gorm:"column:original_amount_minor" json:"original_amount_minor"`
+	DiscountMinor        int64      `gorm:"column:discount_minor" json:"discount_minor"`
 	AmountMinor          int64      `gorm:"column:amount_minor" json:"amount_minor"`
+	CouponID             int64      `gorm:"column:coupon_id" json:"coupon_id"`
+	CouponCode           string     `gorm:"column:coupon_code" json:"coupon_code"`
 	Currency             string     `gorm:"column:currency" json:"currency"`
 	Status               string     `gorm:"column:status" json:"status"`
 	PaymentMethod        string     `gorm:"column:payment_method" json:"payment_method"`
@@ -106,6 +129,24 @@ func (Order) TableName() string { return "orders" }
 // Amount 返回两位小数金额字符串（积分订单仍按最小单位展示由上层决定）。
 func (o *Order) Amount() string {
 	return formatMinor(o.AmountMinor)
+}
+
+// OriginalAmount 返回原价字符串；无优惠（原价为 0）时回落实付金额。
+func (o *Order) OriginalAmount() string {
+	return formatMinor(o.OriginalAmountMinorValue())
+}
+
+// DiscountAmount 返回优惠金额字符串（无券时为 0.00）。
+func (o *Order) DiscountAmount() string {
+	return formatMinor(o.DiscountMinor)
+}
+
+// OriginalAmountMinorValue 返回原价最小单位；原价为 0（无优惠）时回落实付金额。
+func (o *Order) OriginalAmountMinorValue() int64 {
+	if o.OriginalAmountMinor > 0 {
+		return o.OriginalAmountMinor
+	}
+	return o.AmountMinor
 }
 
 // PaymentAttempt 每次拉起支付网关的尝试。
@@ -130,6 +171,8 @@ func (PaymentAttempt) TableName() string { return "payment_attempts" }
 type Coupon struct {
 	ID               int64      `gorm:"column:id;primaryKey" json:"id"`
 	Code             string     `gorm:"column:code" json:"code"`
+	Title            string     `gorm:"column:title" json:"title"`
+	Description      string     `gorm:"column:description" json:"description"`
 	Type             string     `gorm:"column:type" json:"type"`
 	Value            int64      `gorm:"column:value" json:"value"`
 	MinAmountMinor   int64      `gorm:"column:min_amount_minor" json:"min_amount_minor"`
@@ -140,7 +183,9 @@ type Coupon struct {
 	ProductScope     JSONMap    `gorm:"column:product_scope;type:jsonb" json:"product_scope"`
 	Status           string     `gorm:"column:status" json:"status"`
 	ExpiresAt        *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
+	CreatedBy        int64      `gorm:"column:created_by" json:"created_by"`
 	CreatedAt        time.Time  `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt        time.Time  `gorm:"column:updated_at" json:"updated_at"`
 }
 
 // TableName 固定表名。
@@ -148,12 +193,16 @@ func (Coupon) TableName() string { return "coupons" }
 
 // CouponUsage 优惠券核销记录（订单号唯一）。
 type CouponUsage struct {
-	ID            int64     `gorm:"column:id;primaryKey" json:"id"`
-	CouponID      int64     `gorm:"column:coupon_id" json:"coupon_id"`
-	UserID        int64     `gorm:"column:user_id" json:"user_id"`
-	OrderNumber   string    `gorm:"column:order_number" json:"order_number"`
-	DiscountMinor int64     `gorm:"column:discount_minor" json:"discount_minor"`
-	CreatedAt     time.Time `gorm:"column:created_at" json:"created_at"`
+	ID                  int64      `gorm:"column:id;primaryKey" json:"id"`
+	CouponID            int64      `gorm:"column:coupon_id" json:"coupon_id"`
+	CouponCode          string     `gorm:"column:coupon_code" json:"coupon_code"`
+	UserID              int64      `gorm:"column:user_id" json:"user_id"`
+	OrderNumber         string     `gorm:"column:order_number" json:"order_number"`
+	OriginalAmountMinor int64      `gorm:"column:original_amount_minor" json:"original_amount_minor"`
+	DiscountMinor       int64      `gorm:"column:discount_minor" json:"discount_minor"`
+	Status              string     `gorm:"column:status" json:"status"`
+	ReleasedAt          *time.Time `gorm:"column:released_at" json:"released_at,omitempty"`
+	CreatedAt           time.Time  `gorm:"column:created_at" json:"created_at"`
 }
 
 // TableName 固定表名。
@@ -163,6 +212,7 @@ func (CouponUsage) TableName() string { return "coupon_usages" }
 type ChargeCard struct {
 	ID           int64      `gorm:"column:id;primaryKey" json:"id"`
 	CardNo       string     `gorm:"column:card_no" json:"card_no"`
+	BatchID      string     `gorm:"column:batch_id" json:"batch_id"`
 	PasswordHash string     `gorm:"column:password_hash" json:"-"`
 	Type         string     `gorm:"column:type" json:"type"`
 	AmountMinor  int64      `gorm:"column:amount_minor" json:"amount_minor"`
@@ -174,6 +224,7 @@ type ChargeCard struct {
 	UsedAt       *time.Time `gorm:"column:used_at" json:"used_at,omitempty"`
 	ExpiresAt    *time.Time `gorm:"column:expires_at" json:"expires_at,omitempty"`
 	Note         string     `gorm:"column:note" json:"note"`
+	CreatedBy    int64      `gorm:"column:created_by" json:"created_by"`
 	CreatedAt    time.Time  `gorm:"column:created_at" json:"created_at"`
 }
 

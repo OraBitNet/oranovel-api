@@ -300,16 +300,20 @@ func (d *Deps) MyReadingActivity(c *gin.Context) {
 func (d *Deps) MyRechargeOptions(c *gin.Context) {
 	ctx := c.Request.Context()
 	resp := gin.H{
-		"enabled":      false,
-		"tiers":        []any{},
-		"custom_min":   "1.00",
-		"custom_max":   "9999.00",
-		"allow_custom": true,
-		"methods":      []string{},
+		"enabled":           false,
+		"tiers":             []any{},
+		"custom_min":        "1.00",
+		"custom_max":        "9999.00",
+		"allow_custom":      true,
+		"methods":           []string{},
+		"card_pass_enabled": true,
 	}
 	if d.Setting != nil {
 		if v, ok := d.Setting.Get(ctx, "payment", "recharge", "enabled", true).(bool); ok {
 			resp["enabled"] = v
+		}
+		if v, ok := d.Setting.Get(ctx, "payment", "recharge", "card_pass_enabled", true).(bool); ok {
+			resp["card_pass_enabled"] = v
 		}
 	}
 	if d.Gateways != nil {
@@ -414,7 +418,7 @@ func moneyFromValue(v any) int64 {
 
 // CreateRechargeOrder 创建充值订单并返回支付信息。
 //
-// POST /api/v1/user/me/recharge  {tier_index, amount, payment_method}
+// POST /api/v1/user/me/recharge  {tier_index, amount, payment_method, coupon_code}
 //
 // 只接受「档位」或「自定义金额」二选一：同时给出时以档位为准，
 // 避免用户改了金额却忘了取消档位。
@@ -428,6 +432,7 @@ func (d *Deps) CreateRechargeOrder(c *gin.Context) {
 		TierIndex     *int   `json:"tier_index"`
 		Amount        string `json:"amount"`
 		PaymentMethod string `json:"payment_method"`
+		CouponCode    string `json:"coupon_code"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		httpx.Fail(c, httpx.BadRequest("invalid_payload", "参数错误"))
@@ -492,6 +497,7 @@ func (d *Deps) CreateRechargeOrder(c *gin.Context) {
 			"title": title, "paid_minor": payMinor, "bonus_minor": bonusMinor,
 		},
 		RequestKey: identRequestKey(key),
+		CouponCode: body.CouponCode,
 	})
 	if err != nil {
 		httpx.Fail(c, err)

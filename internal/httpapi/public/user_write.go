@@ -32,6 +32,10 @@ func RegisterUserWrites(g *gin.RouterGroup, d Deps) {
 	g.GET("/me/recharge/options", need, d.MyRechargeOptions)
 	g.POST("/me/recharge", need, d.CreateRechargeOrder)
 	g.GET("/me/recharge/orders/:number", need, d.MyRechargeOrder)
+	// 优惠券预览：只读试算，不占用券次数。
+	g.POST("/me/coupons/preview", need, d.PreviewCoupon)
+	// 卡密兑换：按用户限流，默认每小时 10 次。
+	g.POST("/me/redeem", need, middleware.RateLimit(d.Redis, "card-redeem", 10, time.Hour), d.RedeemChargeCard)
 
 	// 作品互动。
 	g.PUT("/novels/:id/shelf", need, d.SetNovelShelf)
