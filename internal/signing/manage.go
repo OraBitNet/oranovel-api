@@ -351,7 +351,7 @@ func (s *Service) ListGrants(ctx context.Context, f GrantFilter) ([]GrantRow, in
 	}
 	if kw := strings.TrimSpace(f.Keyword); kw != "" {
 		like := "%" + kw + "%"
-		where += " AND (b.title ILIKE ? OR u.username ILIKE ? OR u.display_name ILIKE ? OR c.contract_uuid ILIKE ?)"
+		where += " AND (b.title ILIKE ? OR u.username ILIKE ? OR u.display_name ILIKE ? OR c.contract_uuid::text ILIKE ?)"
 		args = append(args, like, like, like, like)
 	}
 
@@ -365,7 +365,7 @@ func (s *Service) ListGrants(ctx context.Context, f GrantFilter) ([]GrantRow, in
 	query := `SELECT g.*, COALESCE(b.title, '') AS book_title,
 			COALESCE(b.author_id, 0) AS book_author_id,
 			COALESCE(u.display_name, u.username, '') AS book_author_name,
-			COALESCE(c.contract_uuid, '') AS contract_uuid` + grantRowFrom + `
+			COALESCE(c.contract_uuid::text, '') AS contract_uuid` + grantRowFrom + `
 		WHERE ` + where + `
 		ORDER BY g.id DESC
 		LIMIT ? OFFSET ?`
