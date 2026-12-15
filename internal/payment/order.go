@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -37,6 +38,8 @@ type Service struct {
 	afterPaid   []func(ctx context.Context, order *Order) error
 	afterRefund []func(ctx context.Context, order *Order) error
 	orderTTL    time.Duration
+	// discount 是优惠券服务的挂载点；未装配时带券下单返回 503。
+	discount DiscountProvider
 }
 
 // productHooks 是某产品类型的履约与冲正函数。
@@ -75,6 +78,11 @@ func NewService(o Options) *Service {
 func (s *Service) SetFulfiller(f Fulfiller, r Reverser) {
 	s.fulfill = f
 	s.reverse = r
+}
+
+// SetDiscountProvider 装配优惠券服务（避免 payment 反向依赖 coupon）。
+func (s *Service) SetDiscountProvider(p DiscountProvider) {
+	s.discount = p
 }
 
 // RegisterProduct 为某产品类型注册履约/冲正器。
@@ -161,19 +169,186 @@ type CreateInput struct {
 	PaymentMethod string
 	Note          map[string]any
 	RequestKey    string
+	// CouponCode 非空时在建单事务内预留优惠券并回写折后金额。
+	CouponCode string
 }
 
 // Create 建单。request_key 命中时按业务载荷比对：一致返回原单，不一致 409。
+// 携带券码时整个「建单 + 预留」包在同一事务内完成；无券保持原有非事务路径。
+func (s *Service) Create(ctx context.Context, in CreateInput) (*Order, error) {
+	if in.ProductType == "" {
+		return nil, httpx.BadRequest("invalid_product", "商品类型无效")
+	}
+	if in.AmountMinor < 0 {
+		return nil, httpx.BadRequest("invalid_amount", "金额无效")
+	}
+	currency := in.Currency
+	if currency == "" {
+		currency = "CNY"
+	}
+	coupon := normalizeCouponCode(in.CouponCode)
+	if coupon != "" && s.discount == nil {
+		return nil, httpx.New(http.StatusServiceUnavailable, "coupon_unavailable", "优惠券服务未装配", nil)
+	}
+
+	// request_key 预检（事务外只读）：命中即按业务载荷比对。
+	if in.RequestKey != "" {
+		var existing Order
+		err := s.db.WithContext(ctx).Where("request_key = ?", in.RequestKey).Take(&existing).Error
+		if err == nil {
+			if !sameBusinessPayload(&existing, in, currency, coupon) {
+				return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
+			}
+			return &existing, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	// 无券：保持原有非事务建单路径。
+	if coupon == "" {
+		return s.createSimple(ctx, in, currency)
+	}
+
+	// 有券：建单与预留必须在同一事务内，避免留券成功但建单失败。
+	var out *Order
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		o, err := s.createWithCoupon(ctx, tx, in, currency, coupon)
+		out = o
+		return err
+	})
+	return out, err
+}
+
+// createSimple 是不带优惠券的建单实现（原逻辑）。
+func (s *Service) createSimple(ctx context.Context, in CreateInput, currency string) (*Order, error) {
+	now := time.Now().UTC()
+	note := JSONMap(in.Note)
+	if note == nil {
+		note = JSONMap{}
+	}
+	expires := now.Add(s.orderTTL)
+	order := &Order{
+		UserID: in.UserID, ProductType: in.ProductType, ProductID: in.ProductID,
+		AmountMinor: in.AmountMinor, Currency: currency, Status: StatusPending,
+		PaymentMethod: in.PaymentMethod, Gateway: gatewayForMethod(in.PaymentMethod),
+		Note: note, ExpiresAt: &expires, CreatedAt: now, UpdatedAt: now,
+	}
+	if in.RequestKey != "" {
+		key := in.RequestKey
+		order.RequestKey = &key
+	}
+	// 订单号唯一冲突时换号重试（仅自行分配的号码）。
+	for attempt := 1; attempt <= 5; attempt++ {
+		order.OrderNumber = money.NewNumber(time.Now(), s.loc)
+		err := s.db.WithContext(ctx).Create(order).Error
+		if err == nil {
+			return order, nil
+		}
+		if !isUniqueViolation(err) {
+			return nil, err
+		}
+		// request_key 冲突说明是并发重复提交，交回查询处理。
+		if in.RequestKey != "" {
+			var existing Order
+			if err2 := s.db.WithContext(ctx).Where("request_key = ?", in.RequestKey).Take(&existing).Error; err2 == nil {
+				if !sameBusinessPayload(&existing, in, currency, "") {
+					return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
+				}
+				return &existing, nil
+			}
+		}
+	}
+	return nil, httpx.Internal("生成唯一订单号失败")
+}
+
+// createWithCoupon 在事务内建单并预留优惠券。
+func (s *Service) createWithCoupon(ctx context.Context, tx *gorm.DB, in CreateInput, currency, coupon string) (*Order, error) {
+	now := time.Now().UTC()
+	note := JSONMap(in.Note)
+	if note == nil {
+		note = JSONMap{}
+	}
+	expires := now.Add(s.orderTTL)
+	order := &Order{
+		UserID: in.UserID, ProductType: in.ProductType, ProductID: in.ProductID,
+		AmountMinor: in.AmountMinor, Currency: currency, Status: StatusPending,
+		PaymentMethod: in.PaymentMethod, Gateway: gatewayForMethod(in.PaymentMethod),
+		Note: note, ExpiresAt: &expires, CreatedAt: now, UpdatedAt: now,
+	}
+	if in.RequestKey != "" {
+		key := in.RequestKey
+		order.RequestKey = &key
+	}
+	for attempt := 1; attempt <= 5; attempt++ {
+		order.OrderNumber = money.NewNumber(time.Now(), s.loc)
+		err := tx.WithContext(ctx).Create(order).Error
+		if err == nil {
+			return s.applyCoupon(ctx, tx, order, in, coupon)
+		}
+		if !isUniqueViolation(err) {
+			return nil, err
+		}
+		// request_key 并发命中：比对券码后返回原单或冲突。
+		if in.RequestKey != "" {
+			var existing Order
+			if err2 := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("request_key = ?", in.RequestKey).Take(&existing).Error; err2 == nil {
+				if normalizeCouponCode(existing.CouponCode) != coupon {
+					return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
+				}
+				return &existing, nil
+			}
+		}
+	}
+	return nil, httpx.Internal("生成唯一订单号失败")
+}
+
+// applyCoupon 调优惠券服务预留，并把折后金额回写到订单。
+func (s *Service) applyCoupon(ctx context.Context, tx *gorm.DB, order *Order, in CreateInput, coupon string) (*Order, error) {
+	res, err := s.discount.Reserve(ctx, tx, DiscountInput{
+		UserID: in.UserID, CouponCode: coupon, ProductType: in.ProductType,
+		OrderNumber: order.OrderNumber, OriginalAmountMinor: in.AmountMinor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	order.OriginalAmountMinor = in.AmountMinor
+	order.DiscountMinor = res.DiscountMinor
+	order.AmountMinor = res.AmountMinor
+	order.CouponID = res.CouponID
+	order.CouponCode = res.CouponCode
+	if err := tx.WithContext(ctx).Model(&Order{}).Where("id = ?", order.ID).Updates(map[string]any{
+		"original_amount_minor": order.OriginalAmountMinor,
+		"discount_minor":        order.DiscountMinor,
+		"amount_minor":          order.AmountMinor,
+		"coupon_id":             order.CouponID,
+		"coupon_code":           order.CouponCode,
+	}).Error; err != nil {
+		return nil, err
+	}
+	return order, nil
+}
+
 // CreateWithTx 是 Create 的事务版本，供账本 Mutation 内建单。
 //
-// 与 Create 的区别只有两点：使用调用方传入的事务，并在 request_key 命中时
-// 直接返回已有订单（而不是新建）。会员与论坛的履约器都在账本事务里建单。
+// 与 Create 的区别：使用调用方传入的事务，并在 request_key 命中时直接返回
+// 已有订单（券码需一致，否则冲突）。会员与论坛的履约器都在账本事务里建单。
 func (s *Service) CreateWithTx(ctx context.Context, tx *gorm.DB, in CreateInput) (*Order, error) {
+	coupon := normalizeCouponCode(in.CouponCode)
+	if coupon != "" && s.discount == nil {
+		return nil, httpx.New(http.StatusServiceUnavailable, "coupon_unavailable", "优惠券服务未装配", nil)
+	}
 	if in.RequestKey != "" {
 		var existing Order
 		err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("request_key = ?", in.RequestKey).Take(&existing).Error
 		if err == nil {
+			// 已存在订单：券码一致（含均无券）则跳过 Reserve 直接返回，不同则冲突。
+			if normalizeCouponCode(existing.CouponCode) != coupon {
+				return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
+			}
 			return &existing, nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -204,6 +379,9 @@ func (s *Service) CreateWithTx(ctx context.Context, tx *gorm.DB, in CreateInput)
 		order.OrderNumber = money.NewNumber(time.Now(), s.loc)
 		err := tx.WithContext(ctx).Create(order).Error
 		if err == nil {
+			if coupon != "" {
+				return s.applyCoupon(ctx, tx, order, in, coupon)
+			}
 			return order, nil
 		}
 		if !isUniqueViolation(err) {
@@ -213,79 +391,14 @@ func (s *Service) CreateWithTx(ctx context.Context, tx *gorm.DB, in CreateInput)
 	return nil, httpx.Internal("生成唯一订单号失败")
 }
 
-func (s *Service) Create(ctx context.Context, in CreateInput) (*Order, error) {
-	if in.ProductType == "" {
-		return nil, httpx.BadRequest("invalid_product", "商品类型无效")
-	}
-	if in.AmountMinor < 0 {
-		return nil, httpx.BadRequest("invalid_amount", "金额无效")
-	}
-	currency := in.Currency
-	if currency == "" {
-		currency = "CNY"
-	}
-	if in.RequestKey != "" {
-		var existing Order
-		err := s.db.WithContext(ctx).Where("request_key = ?", in.RequestKey).Take(&existing).Error
-		if err == nil {
-			if !sameBusinessPayload(&existing, in, currency) {
-				return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
-			}
-			return &existing, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-	}
-
-	now := time.Now().UTC()
-	note := JSONMap(in.Note)
-	if note == nil {
-		note = JSONMap{}
-	}
-	expires := now.Add(s.orderTTL)
-	order := &Order{
-		UserID: in.UserID, ProductType: in.ProductType, ProductID: in.ProductID,
-		AmountMinor: in.AmountMinor, Currency: currency, Status: StatusPending,
-		PaymentMethod: in.PaymentMethod, Gateway: gatewayForMethod(in.PaymentMethod),
-		Note: note, ExpiresAt: &expires, CreatedAt: now, UpdatedAt: now,
-	}
-	if in.RequestKey != "" {
-		key := in.RequestKey
-		order.RequestKey = &key
-	}
-
-	// 订单号唯一冲突时换号重试（仅自行分配的号码）。
-	for attempt := 1; attempt <= 5; attempt++ {
-		order.OrderNumber = money.NewNumber(time.Now(), s.loc)
-		err := s.db.WithContext(ctx).Create(order).Error
-		if err == nil {
-			return order, nil
-		}
-		if !isUniqueViolation(err) {
-			return nil, err
-		}
-		// request_key 冲突说明是并发重复提交，交回查询处理。
-		if in.RequestKey != "" {
-			var existing Order
-			if err2 := s.db.WithContext(ctx).Where("request_key = ?", in.RequestKey).Take(&existing).Error; err2 == nil {
-				if !sameBusinessPayload(&existing, in, currency) {
-					return nil, httpx.Conflict("request_key_conflict", "相同操作标识已用于其他订单")
-				}
-				return &existing, nil
-			}
-		}
-	}
-	return nil, httpx.Internal("生成唯一订单号失败")
-}
-
-func sameBusinessPayload(o *Order, in CreateInput, currency string) bool {
+func sameBusinessPayload(o *Order, in CreateInput, currency, coupon string) bool {
 	return o.UserID == in.UserID &&
 		o.ProductType == in.ProductType &&
 		o.ProductID == in.ProductID &&
-		o.AmountMinor == in.AmountMinor &&
+		o.OriginalAmountMinorValue() == in.AmountMinor &&
 		o.Currency == currency &&
-		o.PaymentMethod == in.PaymentMethod
+		o.PaymentMethod == in.PaymentMethod &&
+		normalizeCouponCode(o.CouponCode) == coupon
 }
 
 // Get 按订单号读取（不存在返回 404）。
@@ -379,6 +492,12 @@ func (s *Service) MarkPaid(ctx context.Context, number, method, txnID, gateway s
 		if err := s.fulfillFor(ctx, tx, &o); err != nil {
 			return err
 		}
+		// 履约成功后把占用记录置为已使用（同一事务）。
+		if s.discount != nil {
+			if err := s.discount.Confirm(ctx, tx, &o); err != nil {
+				return err
+			}
+		}
 		out = &o
 		return nil
 	})
@@ -386,41 +505,73 @@ func (s *Service) MarkPaid(ctx context.Context, number, method, txnID, gateway s
 }
 
 // Close 关闭待支付订单（超时或用户取消）。
+// 在事务内 CAS 关闭，并释放该订单占用的优惠券。
 func (s *Service) Close(ctx context.Context, number string) error {
+	return s.closePending(ctx, number)
+}
+
+// closePending 是关闭单笔待支付订单的内部实现：事务内 CAS + 释放券。
+func (s *Service) closePending(ctx context.Context, number string) error {
 	now := time.Now().UTC()
-	res := s.db.WithContext(ctx).Model(&Order{}).
-		Where("order_number = ? AND status = ?", number, StatusPending).
-		Updates(map[string]any{"status": StatusClosed, "cancelled_at": now, "updated_at": now})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		// 已经是终态则视为幂等成功。
-		o, err := s.Get(ctx, number)
-		if err != nil {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var o Order
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("order_number = ?", number).Take(&o).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return httpx.NotFound("订单不存在")
+			}
 			return err
 		}
 		if o.Status == StatusClosed {
+			// 已是关闭终态，幂等成功。
 			return nil
 		}
-		return httpx.Conflict("invalid_status", "当前状态不可关闭")
-	}
-	return nil
+		if o.Status != StatusPending {
+			return httpx.Conflict("invalid_status", "当前状态不可关闭")
+		}
+		res := tx.Model(&Order{}).
+			Where("id = ? AND status = ?", o.ID, StatusPending).
+			Updates(map[string]any{"status": StatusClosed, "cancelled_at": now, "updated_at": now})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return httpx.Conflict("transition_conflict", "订单状态已被其他操作改变")
+		}
+		o.Status = StatusClosed
+		if s.discount != nil {
+			if err := s.discount.Release(ctx, tx, &o); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-// ExpireDue 批量关闭超时订单，返回处理条数。
+// ExpireDue 关闭超时订单，返回成功关闭条数。
+//
+// 先查出到期 pending 订单，再逐单走内部关闭逻辑，确保每单的优惠券都被释放。
 func (s *Service) ExpireDue(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 500
 	}
 	now := time.Now().UTC()
-	res := s.db.WithContext(ctx).Exec(`
-		UPDATE orders SET status = 'closed', cancelled_at = ?, updated_at = ?
-		WHERE id IN (
-			SELECT id FROM orders WHERE status = 'pending' AND expires_at IS NOT NULL
-			AND expires_at <= ? ORDER BY id LIMIT ?
-		)`, now, now, now, limit)
-	return int(res.RowsAffected), res.Error
+	var due []Order
+	if err := s.db.WithContext(ctx).
+		Where("status = ? AND expires_at IS NOT NULL AND expires_at <= ?", StatusPending, now).
+		Order("id").Limit(limit).Find(&due).Error; err != nil {
+		return 0, err
+	}
+	closed := 0
+	for i := range due {
+		if err := s.closePending(ctx, due[i].OrderNumber); err != nil {
+			// 并发的支付/取消可能使该单已不在 pending，跳过并记日志。
+			s.log.Warn("超时关单失败", "order", due[i].OrderNumber, "err", err)
+			continue
+		}
+		closed++
+	}
+	return closed, nil
 }
 
 // Refund 退款：CAS paid→refunded，写退款单，并在同一事务内撤销履约。
@@ -494,6 +645,12 @@ func (s *Service) refundWithTx(ctx context.Context, tx *gorm.DB, number string, 
 	}
 	o.Status = StatusRefunded
 	o.RefundedAt = &now
+	// 退款成功后释放优惠券额度（同一事务内）。
+	if s.discount != nil {
+		if err := s.discount.Release(ctx, tx, &o); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.reverseFor(ctx, tx, &o); err != nil {
 		return nil, err
 	}

@@ -11,9 +11,11 @@ import (
 	"git.orabit.net/orabit/oranovel-api/internal/affiliate"
 	"git.orabit.net/orabit/oranovel-api/internal/auth"
 	"git.orabit.net/orabit/oranovel-api/internal/campaign"
+	"git.orabit.net/orabit/oranovel-api/internal/chargecard"
 	"git.orabit.net/orabit/oranovel-api/internal/config"
 	"git.orabit.net/orabit/oranovel-api/internal/contract"
 	"git.orabit.net/orabit/oranovel-api/internal/core/extension"
+	"git.orabit.net/orabit/oranovel-api/internal/coupon"
 	"git.orabit.net/orabit/oranovel-api/internal/engagement"
 	"git.orabit.net/orabit/oranovel-api/internal/event"
 	"git.orabit.net/orabit/oranovel-api/internal/identity"
@@ -64,7 +66,11 @@ type Deps struct {
 	Tokens   *auth.TokenManager
 	Orders   *payment.Service
 	Gateways *payment.Registry
-	Forum    *forum.Service
+	// Coupons 是优惠券服务，同时作为订单服务的优惠券挂载点。
+	Coupons *coupon.Service
+	// ChargeCards 是兑换码（充值卡 / 卡密）服务。
+	ChargeCards *chargecard.Service
+	Forum       *forum.Service
 	// Novel / NovelTaxonomy 是小说模块的目录查询与分类标签服务（模块停用时为 nil）。
 	Novel         *novel.Service
 	NovelTaxonomy *novel.Taxonomy
@@ -155,6 +161,8 @@ func (d *Deps) Wire(loc *time.Location) {
 	d.wirePayment(loc)
 	d.wireMembership(loc)
 	d.wireRecharge()
+	d.wireCoupons()
+	d.wireChargeCards()
 	d.wireMonetization(loc)
 	d.wireLifecycle(loc)
 }

@@ -4,6 +4,7 @@ package membership_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"git.orabit.net/orabit/oranovel-api/internal/httpapi/httpx"
 	"git.orabit.net/orabit/oranovel-api/internal/ledger"
 	"git.orabit.net/orabit/oranovel-api/internal/membership"
 	"git.orabit.net/orabit/oranovel-api/internal/money"
@@ -239,5 +241,48 @@ func TestHigherLevelKeepsBase(t *testing.T) {
 	snap, _ := f.mem.Snapshot(ctx, 1)
 	if snap.BaseLevel != 1 || snap.BaseExpiresAt == nil {
 		t.Fatalf("升级时一级会员应冻结为 base: %+v", snap)
+	}
+}
+
+// TestBuyWithCouponRejectsWallet 校验余额/积分支付携带券码时被拒绝。
+//
+// 优惠券仅支持在线支付：余额扣款走本地账本，无法与券的金额优惠叠加，
+// 因此在扣款前就应返回 400 coupon_not_for_wallet。
+func TestBuyWithCouponRejectsWallet(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.needUser(t, 1)
+	f.seedWallet(t, 1, 10000)
+	plan, err := f.mem.CreatePlan(ctx, membership.PlanInput{Level: 1, Name: "月卡", PriceMinor: 1000, DurationDays: 30})
+	if err != nil {
+		t.Fatalf("建套餐失败: %v", err)
+	}
+
+	for _, method := range []string{payment.MethodBalance, payment.MethodPoints} {
+		if method == payment.MethodPoints {
+			// 积分账户也预存足够余额，确保失败源于券码而不是余额不足。
+			_, _ = f.led.Post(ctx, &ledger.Command{
+				OperationKey: money.NewNumber(time.Now(), f.loc),
+				Reason:       "test_seed_points",
+				Entries:      []ledger.Entry{{UserID: 1, Asset: string(money.AssetPoints), DeltaMinor: 10000, EntryType: "credit"}},
+			}, ledger.Options{})
+		}
+		_, err := f.mem.BuyWithCoupon(ctx, 1, plan.ID, method, "wallet-coupon-"+method, "SAVE5", nil)
+		if err == nil {
+			t.Fatalf("%s 携带券码应失败", method)
+		}
+		var ae *httpx.APIError
+		if !errors.As(err, &ae) || ae.Code != "coupon_not_for_wallet" || ae.Status != 400 {
+			t.Fatalf("%s 期望 400 coupon_not_for_wallet，实际 %v", method, err)
+		}
+	}
+	// 会员未被开通，钱包也未扣款。
+	if lv := f.mem.Level(ctx, 1); lv != 0 {
+		t.Fatalf("用券被拒后不应开通会员，实际等级 %d", lv)
+	}
+	var bal int64
+	f.db.Raw("SELECT balance_minor FROM ledger_accounts WHERE user_id = 1 AND asset = 'balance'").Scan(&bal)
+	if bal != 10000 {
+		t.Fatalf("用券被拒后余额不应变化，实际 %d", bal)
 	}
 }

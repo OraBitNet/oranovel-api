@@ -54,6 +54,8 @@ func TestUserWriteRoutesAreRegistered(t *testing.T) {
 		"GET /api/v1/user/me/notifications/badge",
 		"GET /api/v1/user/me/recharge/options",
 		"POST /api/v1/user/me/recharge",
+		"POST /api/v1/user/me/coupons/preview",
+		"POST /api/v1/user/me/redeem",
 		"PUT /api/v1/user/novels/:id/shelf",
 		"PUT /api/v1/user/novels/:id/subscribe",
 		"POST /api/v1/user/novels/:id/chapters/:cid/unlock",
