@@ -12,6 +12,8 @@ const (
 	TaskContestStreakScan = "campaign:contest_scan"
 	// TaskRepairClaimGrants 补发停在 grant_pending 的活动奖励。
 	TaskRepairClaimGrants = "campaign:claim_repair"
+	// TaskCampaignProgressFlush 把活动进度的 Redis 热计数批量落库（每分钟一次）。
+	TaskCampaignProgressFlush = "campaign:progress_flush"
 	// TaskRebuildRising 重算新书飙升榜。
 	TaskRebuildRising = "leaderboard:rising"
 	// TaskRebuildCreator 重算作家创作榜。
@@ -50,6 +52,14 @@ func RepairClaimGrants(ctx context.Context, d Deps) (int, error) {
 		return 0, nil
 	}
 	return d.Campaign.RepairPendingGrants(ctx, repairClaimBatch)
+}
+
+// CampaignProgressFlush 把活动进度的 Redis 热计数批量落库，返回落库的指标行数。
+func CampaignProgressFlush(ctx context.Context, d Deps) (int, error) {
+	if d.Campaign == nil {
+		return 0, nil
+	}
+	return d.Campaign.FlushProgress(ctx, 500)
 }
 
 // RebuildRising 重算新书飙升榜（三品类 × 四周期）。

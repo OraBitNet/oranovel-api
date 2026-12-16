@@ -1,6 +1,7 @@
 package campaign
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +31,11 @@ type CampaignInput struct {
 	UIConfig        json.RawMessage `json:"ui_config"`
 }
 
-// Validate 校验入参。
+// Validate 校验入参的基础字段。
+//
+// 只做与机制无关的字段校验（code/标题/时间/预算/JSON 合法性）；活动类型的
+// 合法性与 rule_config 的具体规则由 ValidateWithRegistry 交给机制注册表校验，
+// 这样新增机制无需改动本方法。
 func (in *CampaignInput) Validate() error {
 	in.Code = strings.TrimSpace(in.Code)
 	in.Title = strings.TrimSpace(in.Title)
@@ -44,11 +49,6 @@ func (in *CampaignInput) Validate() error {
 	}
 	if in.Title == "" || len([]rune(in.Title)) > 128 {
 		return errors.New("活动标题必填且不超过 128 字符")
-	}
-	switch in.CampaignType {
-	case TypeReaderTask, TypeWritingContest, TypeFlashFree, TypeRechargePromo:
-	default:
-		return fmt.Errorf("未知的活动类型: %s", in.CampaignType)
 	}
 	if in.StartAt.IsZero() || in.EndAt.IsZero() {
 		return errors.New("活动开始与结束时间必填")
@@ -77,20 +77,50 @@ func (in *CampaignInput) Validate() error {
 	return nil
 }
 
+// ValidateWithRegistry 在基础字段校验之后，用机制注册表校验活动类型与规则配置。
+//
+// 类型必须解析到已注册的机制（未知类型在任何状态下都拒绝）。草稿（status=draft
+// 或留空默认 draft）允许空/未配置的 rule_config——后台「新建活动」会先建一个只含
+// 基础字段的骨架，此时只要求 JSON 合法（Validate 已校验）并跳过机制规则校验；
+// 非草稿状态则必须通过机制的 Validate 归一化与规则校验，归一化结果写回
+// in.RuleConfig，落库的是补齐默认值后的稳定形态。
+func (in *CampaignInput) ValidateWithRegistry(reg *Registry) error {
+	// 状态为空时默认 draft（与 Validate 内部一致），草稿允许空/未配置规则。
+	allowEmptyRule := in.Status == "" || in.Status == StatusDraft
+	return in.validateWithRegistry(reg, allowEmptyRule)
+}
+
+// validateWithRegistry 是 ValidateWithRegistry 与 UpdateCampaign 复用的校验内核。
+//
+// allowEmptyRule 为 true（草稿骨架）时只做基础字段与 JSON 合法性校验并跳过机制
+// 规则校验；否则用机制 Validate 校验并归一化 rule_config。无论哪种情况，类型都
+// 必须能解析到已注册机制，未知类型一律拒绝。
+func (in *CampaignInput) validateWithRegistry(reg *Registry, allowEmptyRule bool) error {
+	if err := in.Validate(); err != nil {
+		return err
+	}
+	if reg == nil {
+		return errors.New("活动机制注册表未装配")
+	}
+	m, ok := reg.Resolve(in.CampaignType)
+	if !ok {
+		return fmt.Errorf("未知的活动类型: %s", in.CampaignType)
+	}
+	if allowEmptyRule {
+		return nil
+	}
+	normalized, err := m.Validate(in.RuleConfig)
+	if err != nil {
+		return err
+	}
+	in.RuleConfig = normalized
+	return nil
+}
+
 // CreateCampaign 新建活动。
 func (s *Service) CreateCampaign(ctx context.Context, in CampaignInput) (*Campaign, error) {
-	if err := in.Validate(); err != nil {
+	if err := in.ValidateWithRegistry(s.registry); err != nil {
 		return nil, err
-	}
-	// 阅读宝箱的档位必须自洽：解析失败/档位非法就拒绝建活动。
-	if in.CampaignType == TypeReaderTask {
-		rc, err := ParseRuleConfig(in.RuleConfig)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := rc.Normalize(); err != nil {
-			return nil, err
-		}
 	}
 	var c Campaign
 	err := s.db.WithContext(ctx).Raw(`
@@ -114,17 +144,36 @@ func (s *Service) CreateCampaign(ctx context.Context, in CampaignInput) (*Campai
 }
 
 // UpdateCampaign 编辑活动（只改白名单字段）。
+//
+// code 与 campaign_type 一经创建不可修改：入参为空时沿用原值，不同则报错。
 func (s *Service) UpdateCampaign(ctx context.Context, id int64, in CampaignInput) (*Campaign, error) {
 	if id <= 0 {
 		return nil, ErrCampaignNotFound
 	}
-	if err := in.Validate(); err != nil {
+	cur, err := s.CampaignByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if in.Code == "" {
+		in.Code = cur.Code
+	} else if in.Code != cur.Code {
+		return nil, errors.New("活动 code 创建后不可修改")
+	}
+	if in.CampaignType == "" {
+		in.CampaignType = cur.CampaignType
+	} else if in.CampaignType != cur.CampaignType {
+		return nil, errors.New("活动类型创建后不可修改")
+	}
+	// 只有「当前本就是草稿且仍保持草稿」时才允许空/未配置的 rule_config；
+	// 一旦要转为 active 或原状态已非草稿，都必须完整校验规则。
+	allowEmptyRule := cur.Status == StatusDraft && (in.Status == "" || in.Status == StatusDraft)
+	if err := in.validateWithRegistry(s.registry, allowEmptyRule); err != nil {
 		return nil, err
 	}
 	// 预算上限与规则可能被改动，但已用额度绝不在此处清零——
 	// 重置预算是一个单独的、需要显式操作的接口（ResetBudget）。
 	var c Campaign
-	err := s.db.WithContext(ctx).Raw(`
+	err = s.db.WithContext(ctx).Raw(`
 		UPDATE campaigns
 		SET title = ?, status = ?, start_at = ?, end_at = ?,
 		    max_budget_amount = ?, trigger_event = ?,
@@ -142,6 +191,7 @@ func (s *Service) UpdateCampaign(ctx context.Context, id int64, in CampaignInput
 	if c.ID == 0 {
 		return nil, ErrCampaignNotFound
 	}
+	s.InvalidateCampaignCache(ctx, c.Code)
 	return &c, nil
 }
 
@@ -179,8 +229,10 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status string) (*Camp
 		if cur.Status == StatusCircuitBroken {
 			return nil, errors.New("活动已熔断，请先重置预算")
 		}
+		s.InvalidateCampaignCache(ctx, cur.Code)
 		return &cur, nil
 	}
+	s.InvalidateCampaignCache(ctx, c.Code)
 	return &c, nil
 }
 
@@ -201,6 +253,7 @@ func (s *Service) ResetBudget(ctx context.Context, id int64) (*Campaign, error) 
 	if c.ID == 0 {
 		return nil, ErrCampaignNotFound
 	}
+	s.InvalidateCampaignCache(ctx, c.Code)
 	return &c, nil
 }
 
@@ -274,4 +327,164 @@ func (s *Service) Stats(ctx context.Context, campaignID int64) (CampaignStats, e
 		}
 	}
 	return st, nil
+}
+
+// SaveCampaignConfig 保存活动规则与 UI 配置。
+//
+// 只有 draft / paused 允许改规则：active 状态下改规则会让用户看到的档位与
+// 已建立的进度/领取记录错位，必须显式暂停后再改。规则经机制 Validate 归一化，
+// ui_config 必须是合法 JSON（空则记 {}）；成功后 version+1 并失效活动缓存。
+func (s *Service) SaveCampaignConfig(ctx context.Context, id int64, ruleConfig, uiConfig json.RawMessage) (*Campaign, error) {
+	cur, err := s.CampaignByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Status != StatusDraft && cur.Status != StatusPaused {
+		return nil, errors.New("活动进行中不能修改规则，请先暂停")
+	}
+	m, ok := s.registry.Resolve(cur.CampaignType)
+	if !ok {
+		return nil, fmt.Errorf("未知的活动类型: %s", cur.CampaignType)
+	}
+	normalized, err := m.Validate(ruleConfig)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(uiConfig)) == 0 {
+		uiConfig = json.RawMessage(`{}`)
+	}
+	if !json.Valid(uiConfig) {
+		return nil, errors.New("活动 UI 配置不是合法 JSON")
+	}
+	var c Campaign
+	err = s.db.WithContext(ctx).Raw(`
+		UPDATE campaigns
+		SET rule_config = ?::jsonb, ui_config = ?::jsonb, version = version + 1, updated_at = now()
+		WHERE id = ?
+		RETURNING id, code, title, campaign_type, status, start_at, end_at,
+		          max_budget_amount, used_budget_amount, trigger_event,
+		          rule_config, ui_config, version, created_at, updated_at`,
+		string(normalized), string(uiConfig), id).Scan(&c).Error
+	if err != nil {
+		return nil, err
+	}
+	if c.ID == 0 {
+		return nil, ErrCampaignNotFound
+	}
+	s.InvalidateCampaignCache(ctx, c.Code)
+	return &c, nil
+}
+
+// PreviewCampaignConfig 校验并归一化配置，返回预览结果（不写库、不写审计）。
+//
+// 返回归一化后的 rule_config、ui_config 与粗预算估算，供后台「发布前预览」。
+func (s *Service) PreviewCampaignConfig(ctx context.Context, id int64, ruleConfig, uiConfig json.RawMessage) (map[string]any, error) {
+	cur, err := s.CampaignByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := s.registry.Resolve(cur.CampaignType)
+	if !ok {
+		return nil, fmt.Errorf("未知的活动类型: %s", cur.CampaignType)
+	}
+	normalized, err := m.Validate(ruleConfig)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(uiConfig)) == 0 {
+		uiConfig = json.RawMessage(`{}`)
+	}
+	if !json.Valid(uiConfig) {
+		return nil, errors.New("活动 UI 配置不是合法 JSON")
+	}
+	return map[string]any{
+		"rule_config":     normalized,
+		"ui_config":       uiConfig,
+		"budget_estimate": estimateBudget(cur.MaxBudgetAmount, normalized),
+	}, nil
+}
+
+// PublishCampaign 发布活动：状态变为 active、写入 published_at、version+1。
+//
+// 只有 draft / paused 允许发布；发布前用机制 Validate 复核现有 rule_config，
+// 脏规则不允许上线。成功后失效活动缓存，让新配置在 30 秒内全实例生效。
+func (s *Service) PublishCampaign(ctx context.Context, id int64) (*Campaign, error) {
+	cur, err := s.CampaignByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Status != StatusDraft && cur.Status != StatusPaused {
+		return nil, errors.New("只有草稿或暂停的活动可以发布")
+	}
+	m, ok := s.registry.Resolve(cur.CampaignType)
+	if !ok {
+		return nil, fmt.Errorf("未知的活动类型: %s", cur.CampaignType)
+	}
+	if _, err := m.Validate(cur.RuleConfig); err != nil {
+		return nil, err
+	}
+	var c Campaign
+	err = s.db.WithContext(ctx).Raw(`
+		UPDATE campaigns
+		SET status = ?, published_at = now(), version = version + 1, updated_at = now()
+		WHERE id = ?
+		RETURNING id, code, title, campaign_type, status, start_at, end_at,
+		          max_budget_amount, used_budget_amount, trigger_event,
+		          rule_config, ui_config, version, created_at, updated_at, published_at`,
+		StatusActive, id).Scan(&c).Error
+	if err != nil {
+		return nil, err
+	}
+	if c.ID == 0 {
+		return nil, ErrCampaignNotFound
+	}
+	s.InvalidateCampaignCache(ctx, c.Code)
+	return &c, nil
+}
+
+// estimateBudget 给出活动配置的粗略预算估算（不写库）。
+//
+// 口径：每用户满档可领取的赠币总额（非币奖励按 0 计），以及档位（奖励节点）
+// 数量与活动预算上限。不同机制的规则形态各异，这里只做与机制无关的通用解析：
+// 数组型档位（task.tiers / checkin.streak）逐个累加 reward.coins，
+// 固定奖励（checkin.daily_reward / contest.streak_reward）单独计入。
+func estimateBudget(maxBudget int64, ruleConfig json.RawMessage) map[string]any {
+	var doc map[string]any
+	_ = json.Unmarshal(ruleConfig, &doc)
+
+	var coins int64
+	tiers := 0
+	addCoins := func(v any) {
+		if n, ok := v.(float64); ok && n > 0 {
+			coins += int64(n)
+		}
+	}
+	addReward := func(v any) {
+		if rw, ok := v.(map[string]any); ok {
+			addCoins(rw["coins"])
+		}
+	}
+
+	for _, key := range []string{"tiers", "streak"} {
+		if arr, ok := doc[key].([]any); ok {
+			for _, it := range arr {
+				tiers++
+				if m, ok := it.(map[string]any); ok {
+					addReward(m["reward"])
+				}
+			}
+		}
+	}
+	for _, key := range []string{"daily_reward", "streak_reward"} {
+		if rw, ok := doc[key].(map[string]any); ok {
+			tiers++
+			addCoins(rw["coins"])
+		}
+	}
+
+	return map[string]any{
+		"tier_count":        tiers,
+		"coins_per_user":    coins,
+		"max_budget_amount": maxBudget,
+	}
 }

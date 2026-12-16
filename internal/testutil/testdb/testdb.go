@@ -123,6 +123,7 @@ var truncateTables = []string{
 	"user_badges", "badges", "user_exp_events", "user_levels",
 	"user_restrictions", "notifications",
 	// 当前安装基线：按依赖反序，子表在前。
+	"user_campaign_checkins", "campaign_event_ledger", "user_campaign_progress",
 	"user_campaign_claims", "novel_contest_entries", "campaigns",
 	"curated_list_items", "curated_list_likes", "user_curated_lists", "user_bookmarks", "user_histories",
 	"platform_leaderboards", "user_taste_profiles", "content_recommend_pools",

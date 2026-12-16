@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"git.orabit.net/orabit/oranovel-api/internal/campaign"
 	"git.orabit.net/orabit/oranovel-api/internal/httpapi/httpx"
 	"git.orabit.net/orabit/oranovel-api/internal/httpapi/middleware"
 	"git.orabit.net/orabit/oranovel-api/internal/moderation"
@@ -379,6 +380,28 @@ func (d *Deps) HeartbeatRead(c *gin.Context) {
 	}
 	if body.ParaHash != "" {
 		_ = d.Novel.TouchProgress(c.Request.Context(), uid, bookID, chapterID, 0, body.ParaHash)
+	}
+	// 阅读心跳统一入口：novel 记录完阅读统计后，向活动引擎发布一次
+	// reading.heartbeat 事件，由 task 机制累计有效阅读秒数。这样前台只需
+	// 调用本接口，无需再额外调用活动心跳接口（旧 /campaign/read_heartbeat
+	// 仅保留兼容）。有效秒数夹紧到 [1,60]，与前端 60 秒一次的节奏一致；
+	// body.Seconds <= 0 视为无效上报，不发布事件。
+	if d.Events != nil && body.Seconds > 0 {
+		effective := body.Seconds
+		if effective > 60 {
+			effective = 60
+		}
+		if effective < 1 {
+			effective = 1
+		}
+		d.Events.Publish(c.Request.Context(), campaign.TopicReadingHeartbeat, map[string]any{
+			"user_id":           uid,
+			"media_type":        "novel",
+			"series_id":         bookID,
+			"episode_id":        chapterID,
+			"effective_seconds": effective,
+			"occurred_at":       time.Now(),
+		})
 	}
 	httpx.OK(c, gin.H{"recorded": true}, "")
 }

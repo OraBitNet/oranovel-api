@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -224,18 +225,19 @@ func (s *Service) RepairPendingGrants(ctx context.Context, limit int) (int, erro
 		limit = 200
 	}
 	var claims []struct {
-		ID         int64     `gorm:"column:id"`
-		CampaignID int64     `gorm:"column:campaign_id"`
-		UserID     int64     `gorm:"column:user_id"`
-		TierKey    string    `gorm:"column:tier_key"`
-		CycleKey   string    `gorm:"column:cycle_key"`
-		UpdatedAt  time.Time `gorm:"column:updated_at"`
-		RuleConfig []byte    `gorm:"column:rule_config"`
-		Code       string    `gorm:"column:code"`
+		ID             int64     `gorm:"column:id"`
+		CampaignID     int64     `gorm:"column:campaign_id"`
+		UserID         int64     `gorm:"column:user_id"`
+		TierKey        string    `gorm:"column:tier_key"`
+		CycleKey       string    `gorm:"column:cycle_key"`
+		UpdatedAt      time.Time `gorm:"column:updated_at"`
+		RuleConfig     []byte    `gorm:"column:rule_config"`
+		Code           string    `gorm:"column:code"`
+		RewardSnapshot []byte    `gorm:"column:reward_snapshot"`
 	}
 	err := s.db.WithContext(ctx).Raw(`
 		SELECT c.id, c.campaign_id, c.user_id, c.tier_key, c.cycle_key, c.updated_at,
-		       k.rule_config, k.code
+		       c.reward_snapshot, k.rule_config, k.code
 		FROM user_campaign_claims c
 		JOIN campaigns k ON k.id = c.campaign_id
 		WHERE c.status = ?
@@ -247,41 +249,89 @@ func (s *Service) RepairPendingGrants(ctx context.Context, limit int) (int, erro
 
 	fixed := 0
 	for _, c := range claims {
-		rc, perr := ParseRuleConfig(c.RuleConfig)
-		if perr != nil {
-			s.log.Error("待重发奖励的规则解析失败，已跳过", "claim_id", c.ID, "err", perr)
+		// 旧逻辑：按 rule_config.tiers 重放（兼容历史阅读宝箱记录）。
+		// 找不到档位时不直接 continue，落到下面的通用补偿。
+		if s.replayLegacyTier(ctx, c.ID, c.UserID, c.CampaignID, c.TierKey, c.CycleKey, c.RuleConfig) {
+			fixed++
 			continue
 		}
-		rc, perr = rc.Normalize()
-		if perr != nil {
-			s.log.Error("待重发奖励的规则非法，已跳过", "claim_id", c.ID, "err", perr)
+		// 通用补偿：按 reward_snapshot 解析 RewardSpec，用奖励管线重放。
+		ok, gerr := s.repairBySnapshot(ctx, c.ID, c.CampaignID, c.UserID, c.TierKey, c.CycleKey, c.RewardSnapshot)
+		if ok {
+			fixed++
 			continue
 		}
-		tier, ok := Tiers(rc.Tiers).Find(c.TierKey)
-		if !ok {
-			s.log.Error("待重发奖励的档位已不存在，已跳过",
-				"claim_id", c.ID, "tier", c.TierKey)
-			continue
+		if gerr != nil && time.Since(c.UpdatedAt) > 24*time.Hour {
+			s.log.Error("活动奖励超过 24 小时仍未发出，需人工核对",
+				"claim_id", c.ID, "campaign_id", c.CampaignID,
+				"user_id", c.UserID, "tier", c.TierKey, "err", gerr)
 		}
-		res, gerr := s.grantBonus(ctx, c.UserID, c.CampaignID, tier, c.CycleKey)
-		if gerr != nil {
-			if time.Since(c.UpdatedAt) > 24*time.Hour {
-				s.log.Error("活动奖励超过 24 小时仍未发出，需人工核对",
-					"claim_id", c.ID, "campaign_id", c.CampaignID,
-					"user_id", c.UserID, "tier", c.TierKey, "err", gerr)
-			}
-			continue
-		}
+	}
+	return fixed, nil
+}
+
+// replayLegacyTier 用 rule_config.tiers 重放一条旧领取记录；找不到档位或发奖失败返回 false。
+func (s *Service) replayLegacyTier(ctx context.Context, claimID, userID, campaignID int64, tierKey, cycleKey string, ruleConfig []byte) bool {
+	rc, perr := ParseRuleConfig(ruleConfig)
+	if perr != nil {
+		return false
+	}
+	rc, perr = rc.Normalize()
+	if perr != nil {
+		return false
+	}
+	tier, ok := Tiers(rc.Tiers).Find(tierKey)
+	if !ok {
+		return false
+	}
+	res, gerr := s.grantBonus(ctx, userID, campaignID, tier, cycleKey)
+	if gerr != nil {
+		return false
+	}
+	if err := s.db.WithContext(ctx).Exec(`
+		UPDATE user_campaign_claims SET status = ?, ledger_op_key = ?
+		WHERE id = ? AND status = ?`,
+		ClaimClaimed, res.SourceOpKey, claimID, ClaimGrantPending).Error; err != nil {
+		s.log.Warn("补发后标记失败", "claim_id", claimID, "err", err)
+		return false
+	}
+	return true
+}
+
+// repairBySnapshot 依据 reward_snapshot 用奖励管线重放一条 grant_pending 记录。
+//
+// 返回 (是否补发成功, 错误)。快照缺失或非法时返回 (false, nil) 交由调用方跳过。
+func (s *Service) repairBySnapshot(ctx context.Context, claimID, campaignID, userID int64, tierKey, cycleKey string, snapshot []byte) (bool, error) {
+	if len(snapshot) == 0 {
+		return false, nil
+	}
+	var spec RewardSpec
+	if err := json.Unmarshal(snapshot, &spec); err != nil || spec.Type == "" {
+		return false, nil
+	}
+	claim := &Claim{ID: claimID, CampaignID: campaignID, UserID: userID, TierKey: tierKey, CycleKey: cycleKey}
+	grantRef, gerr := s.rewards.Grant(ctx, s.MechanicEnv(), claim, spec)
+	if gerr != nil {
+		return false, gerr
+	}
+	if spec.Type == rewardTypeBonusCoins {
 		if err := s.db.WithContext(ctx).Exec(`
 			UPDATE user_campaign_claims SET status = ?, ledger_op_key = ?
 			WHERE id = ? AND status = ?`,
-			ClaimClaimed, res.SourceOpKey, c.ID, ClaimGrantPending).Error; err != nil {
-			s.log.Warn("补发后标记失败", "claim_id", c.ID, "err", err)
-			continue
+			ClaimClaimed, grantRef, claimID, ClaimGrantPending).Error; err != nil {
+			s.log.Warn("补发后标记失败", "claim_id", claimID, "err", err)
+			return false, err
 		}
-		fixed++
+	} else {
+		if err := s.db.WithContext(ctx).Exec(`
+			UPDATE user_campaign_claims SET status = ?, grant_ref = ?
+			WHERE id = ? AND status = ?`,
+			ClaimClaimed, grantRef, claimID, ClaimGrantPending).Error; err != nil {
+			s.log.Warn("补发后标记失败", "claim_id", claimID, "err", err)
+			return false, err
+		}
 	}
-	return fixed, nil
+	return true, nil
 }
 
 // SeedTierClaim 确保用户的档位进度行存在（心跳路径调用）。

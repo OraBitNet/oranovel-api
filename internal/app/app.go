@@ -189,6 +189,9 @@ func New(d *Deps) (*gin.Engine, error) {
 			publicapi.RegisterCampaign(user.Group("/campaign",
 				middleware.RateLimit(d.Redis, "campaign", 240, time.Minute),
 				middleware.RequireSession()), *d.API)
+			// 前台活动中心：列表/详情匿名可读，领取/签到在处理器内部检查登录。
+			publicapi.RegisterCampaignCenter(user.Group("/campaigns",
+				middleware.RateLimit(d.Redis, "campaign", 240, time.Minute)), *d.API)
 		}
 		if d.API.Novel != nil {
 			publicapi.RegisterTrack(user.Group("/track",

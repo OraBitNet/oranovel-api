@@ -40,6 +40,10 @@ import (
 	"git.orabit.net/orabit/oranovel-api/internal/auth"
 	"git.orabit.net/orabit/oranovel-api/internal/cache"
 	"git.orabit.net/orabit/oranovel-api/internal/campaign"
+	"git.orabit.net/orabit/oranovel-api/internal/campaign/mechanics/checkin"
+	"git.orabit.net/orabit/oranovel-api/internal/campaign/mechanics/contest"
+	"git.orabit.net/orabit/oranovel-api/internal/campaign/mechanics/flashfree"
+	"git.orabit.net/orabit/oranovel-api/internal/campaign/mechanics/task"
 	"git.orabit.net/orabit/oranovel-api/internal/config"
 	"git.orabit.net/orabit/oranovel-api/internal/contract"
 	"git.orabit.net/orabit/oranovel-api/internal/core/extension"
@@ -717,6 +721,13 @@ func buildAPIDeps(cfg *config.Config, log *slog.Logger, db *gorm.DB, rdb *redis.
 	mctx.Set(contract.ServiceLeaderboard, leaderboardSvc)
 	d.Leaderboard = leaderboardSvc
 
+	// 活动机制注册表：新增一种玩法只需在此注册，引擎内核无需改动。
+	campaignReg := campaign.NewRegistry()
+	campaignReg.Register(task.New())
+	campaignReg.Register(checkin.New())
+	campaignReg.Register(contest.New())
+	campaignReg.Register(flashfree.New())
+
 	campaignSvc := campaign.NewService(campaign.Options{
 		DB: db, Redis: rdb, Ledger: d.Ledger, Flash: d.Flash,
 		// typed-nil 保护：模块停用 d.Novel 为 nil，直接赋给接口会得到非 nil
@@ -725,9 +736,13 @@ func buildAPIDeps(cfg *config.Config, log *slog.Logger, db *gorm.DB, rdb *redis.
 		Readers: leaderboardSvc,
 		Quota:   recommendSvc,
 		Events:  bus, Log: log, Loc: loc,
+		Registry: campaignReg,
 	})
 	mctx.Set(contract.ServiceCampaign, campaignSvc)
 	d.Campaign = campaignSvc
+
+	// 订阅阅读心跳：novel 心跳发布 reading.heartbeat，活动引擎累计有效阅读秒数。
+	campaignSvc.SubscribeEvents(bus)
 
 	// 购买成功后实时更新畅销榜与粉丝应援榜。
 	if d.Purchases != nil {
