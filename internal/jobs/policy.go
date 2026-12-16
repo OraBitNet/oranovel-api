@@ -75,6 +75,7 @@ var taskPolicies = map[string]TaskPolicy{
 	TaskSettleUrgeStakes:      normalTaskPolicy,
 	TaskDeleteSweep:           normalTaskPolicy,
 	TaskRepairClaimGrants:     normalTaskPolicy,
+	TaskCampaignProgressFlush: normalTaskPolicy,
 	TaskFlushRecommendTaste:   normalTaskPolicy,
 	TaskLevelBadgeCheck:       normalTaskPolicy,
 	TaskModerationReloadWords: normalTaskPolicy,

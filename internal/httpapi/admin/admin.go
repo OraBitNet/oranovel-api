@@ -297,8 +297,13 @@ func Register(g *gin.RouterGroup, d Deps) {
 	cp := protected.Group("/campaigns", middleware.RequirePermission("campaign.manage"))
 	cp.GET("", d.AdminListCampaigns)
 	cp.POST("", d.AdminCreateCampaign)
+	// 机制列表必须注册在 /:id 之前，避免静态段被参数段吞掉。
+	cp.GET("/mechanics", d.AdminListCampaignMechanics)
 	cp.GET("/:id", d.AdminGetCampaign)
 	cp.PATCH("/:id", d.AdminUpdateCampaign)
+	cp.PUT("/:id/config", d.AdminSaveCampaignConfig)
+	cp.POST("/:id/preview", d.AdminPreviewCampaignConfig)
+	cp.POST("/:id/publish", d.AdminPublishCampaign)
 	cp.POST("/:id/status", d.AdminSetCampaignStatus)
 	cp.POST("/:id/budget/reset", d.AdminResetCampaignBudget)
 	cp.POST("/:id/contest/entries", d.AdminEnrollContestBook)

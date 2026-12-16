@@ -129,8 +129,33 @@ func TestParseRuleConfig(t *testing.T) {
 	})
 }
 
-func TestTiersFind(t *testing.T) {
-	ts := Tiers{{Key: "a", Minutes: 5}, {Key: "b", Minutes: 30}}
+// TestParseRuleConfigNewSchema 守住「迁移后 rule_config 为新 task schema 时，
+// 旧宝箱读取路径仍可解析」的兼容性：新结构用 target + reward 描述档位，
+// Tier 需反推出 minutes/coins，否则旧的 Chest/Heartbeat/ClaimTier 会解析失败。
+func TestParseRuleConfigNewSchema(t *testing.T) {
+	raw := []byte(`{"metric":{"key":"read_seconds"},"cycle":{"kind":"daily"},"tiers":[
+		{"key":"read_5m","target":300,"reward":{"type":"bonus_coins","coins":10,"expire_days":7}},
+		{"key":"read_120m","target":7200,"reward":{"type":"bonus_coins","coins":200,"expire_days":7}}]}`)
+	rc, err := ParseRuleConfig(raw)
+	if err != nil {
+		t.Fatalf("新 schema 应能被 RuleConfig 解析: %v", err)
+	}
+	norm, err := rc.Normalize()
+	if err != nil {
+		t.Fatalf("新 schema 归一化失败: %v", err)
+	}
+	if len(norm.Tiers) != 2 {
+		t.Fatalf("档位数 = %d, want 2", len(norm.Tiers))
+	}
+	if norm.Tiers[0].Minutes != 5 || norm.Tiers[0].Coins != 10 || norm.Tiers[0].ExpireDays != 7 {
+		t.Fatalf("首档反推错误: %+v", norm.Tiers[0])
+	}
+	if norm.Tiers[1].Minutes != 120 || norm.Tiers[1].Coins != 200 {
+		t.Fatalf("末档反推错误: %+v", norm.Tiers[1])
+	}
+}
+
+func TestTiersFind(t *testing.T) {	ts := Tiers{{Key: "a", Minutes: 5}, {Key: "b", Minutes: 30}}
 	if tier, ok := ts.Find("b"); !ok || tier.Minutes != 30 {
 		t.Fatal("Find 未命中正确档位")
 	}
@@ -164,7 +189,6 @@ func TestCampaignInputValidate(t *testing.T) {
 		{"code 为空", func(in *CampaignInput) { in.Code = "" }},
 		{"code 含大写", func(in *CampaignInput) { in.Code = "DailyChest" }},
 		{"标题为空", func(in *CampaignInput) { in.Title = "" }},
-		{"类型非法", func(in *CampaignInput) { in.CampaignType = "lottery" }},
 		{"时间窗反了", func(in *CampaignInput) { in.StartAt, in.EndAt = in.EndAt, in.StartAt }},
 		{"预算为负", func(in *CampaignInput) { in.MaxBudgetAmount = -1 }},
 		{"规则不是 JSON", func(in *CampaignInput) { in.RuleConfig = []byte(`{`) }},

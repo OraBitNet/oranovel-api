@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 
@@ -166,6 +167,105 @@ func (d *Deps) AdminResetCampaignBudget(c *gin.Context) {
 	d.audit(c, "campaign.budget.reset", "campaign", strconv.FormatInt(id, 10),
 		map[string]any{"max_budget": row.MaxBudgetAmount})
 	httpx.OK(c, row, "预算已重置并恢复为 active")
+}
+
+// AdminListCampaignMechanics 返回已注册的活动机制元数据（含配置 Schema）。
+//
+// GET /admin/campaigns/mechanics
+func (d *Deps) AdminListCampaignMechanics(c *gin.Context) {
+	if d.Campaign == nil {
+		httpx.Fail(c, httpx.New(http.StatusServiceUnavailable, "service_unavailable", "活动服务不可用", nil))
+		return
+	}
+	reg := d.Campaign.Registry()
+	if reg == nil {
+		httpx.OK(c, gin.H{"items": []campaign.MechanicMeta{}}, "")
+		return
+	}
+	httpx.OK(c, gin.H{"items": reg.MetaList()}, "")
+}
+
+// AdminSaveCampaignConfig 保存活动规则与 UI 配置（仅 draft / paused 可保存）。
+//
+// PUT /admin/campaigns/:id/config  body: {"rule_config":{...},"ui_config":{...}}
+func (d *Deps) AdminSaveCampaignConfig(c *gin.Context) {
+	if d.Campaign == nil {
+		httpx.Fail(c, httpx.New(http.StatusServiceUnavailable, "service_unavailable", "活动服务不可用", nil))
+		return
+	}
+	id, ok := parseID(c.Param("id"))
+	if !ok {
+		httpx.Fail(c, httpx.BadRequest("invalid_id", "活动无效"))
+		return
+	}
+	var body struct {
+		RuleConfig json.RawMessage `json:"rule_config"`
+		UIConfig   json.RawMessage `json:"ui_config"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		httpx.Fail(c, httpx.BadRequest("invalid_payload", "参数错误"))
+		return
+	}
+	row, err := d.Campaign.SaveCampaignConfig(c.Request.Context(), id, body.RuleConfig, body.UIConfig)
+	if err != nil {
+		httpx.Fail(c, httpx.BadRequest("invalid_campaign_config", err.Error()))
+		return
+	}
+	d.audit(c, "campaign.config.save", "campaign", strconv.FormatInt(id, 10),
+		map[string]any{"code": row.Code, "version": row.Version})
+	httpx.OK(c, row, "配置已保存")
+}
+
+// AdminPreviewCampaignConfig 预览归一化后的配置与预算估算（不写库、不写审计）。
+//
+// POST /admin/campaigns/:id/preview  body: {"rule_config":{...},"ui_config":{...}}
+func (d *Deps) AdminPreviewCampaignConfig(c *gin.Context) {
+	if d.Campaign == nil {
+		httpx.Fail(c, httpx.New(http.StatusServiceUnavailable, "service_unavailable", "活动服务不可用", nil))
+		return
+	}
+	id, ok := parseID(c.Param("id"))
+	if !ok {
+		httpx.Fail(c, httpx.BadRequest("invalid_id", "活动无效"))
+		return
+	}
+	var body struct {
+		RuleConfig json.RawMessage `json:"rule_config"`
+		UIConfig   json.RawMessage `json:"ui_config"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		httpx.Fail(c, httpx.BadRequest("invalid_payload", "参数错误"))
+		return
+	}
+	res, err := d.Campaign.PreviewCampaignConfig(c.Request.Context(), id, body.RuleConfig, body.UIConfig)
+	if err != nil {
+		httpx.Fail(c, httpx.BadRequest("invalid_campaign_config", err.Error()))
+		return
+	}
+	httpx.OK(c, res, "")
+}
+
+// AdminPublishCampaign 发布活动（active + published_at + version+1）。
+//
+// POST /admin/campaigns/:id/publish
+func (d *Deps) AdminPublishCampaign(c *gin.Context) {
+	if d.Campaign == nil {
+		httpx.Fail(c, httpx.New(http.StatusServiceUnavailable, "service_unavailable", "活动服务不可用", nil))
+		return
+	}
+	id, ok := parseID(c.Param("id"))
+	if !ok {
+		httpx.Fail(c, httpx.BadRequest("invalid_id", "活动无效"))
+		return
+	}
+	row, err := d.Campaign.PublishCampaign(c.Request.Context(), id)
+	if err != nil {
+		httpx.Fail(c, httpx.BadRequest("publish_failed", err.Error()))
+		return
+	}
+	d.audit(c, "campaign.publish", "campaign", strconv.FormatInt(id, 10),
+		map[string]any{"code": row.Code, "status": row.Status})
+	httpx.OK(c, row, "活动已发布")
 }
 
 // AdminListContestEntries 列出征文参赛条目。

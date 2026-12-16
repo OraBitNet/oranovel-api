@@ -287,6 +287,10 @@ func registerJobs(mux *asynq.ServeMux, d *Deps) {
 		n, err := jobs.RepairClaimGrants(ctx, jd)
 		return logResult(jobs.TaskRepairClaimGrants, n, err)
 	})
+	mux.HandleFunc(jobs.TaskCampaignProgressFlush, func(ctx context.Context, _ *asynq.Task) error {
+		n, err := jobs.CampaignProgressFlush(ctx, jd)
+		return logResult(jobs.TaskCampaignProgressFlush, n, err)
+	})
 	mux.HandleFunc(jobs.TaskRebuildRising, func(ctx context.Context, _ *asynq.Task) error {
 		n, err := jobs.RebuildRising(ctx, jd)
 		return logResult(jobs.TaskRebuildRising, n, err)
@@ -412,6 +416,8 @@ func jobSchedule(d *Deps) []jobSpec {
 		// 领奖补发 5 分钟一次；三个离线榜每小时重算（RENAME 原子替换）。
 		{cron: "@every 1h", task: jobs.TaskContestStreakScan},
 		{cron: "@every 5m", task: jobs.TaskRepairClaimGrants},
+		// 活动进度热计数每分钟批量落库：阅读心跳只写 Redis，由这里聚合进 PostgreSQL。
+		{cron: "@every 1m", task: jobs.TaskCampaignProgressFlush},
 		{cron: "@every 1h", task: jobs.TaskRebuildRising},
 		{cron: "@every 1h", task: jobs.TaskRebuildCreator},
 		{cron: "@every 1h", task: jobs.TaskRebuildRating},

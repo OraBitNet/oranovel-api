@@ -19,6 +19,7 @@ var allTaskTypes = []string{
 	TaskReadFlush, TaskTrafficFlush, TaskTTSGenerate,
 	TaskEvaluateHorseRacing, TaskFlushRecommendCounters, TaskFlushRecommendTaste,
 	TaskRebuildCoRead, TaskContestStreakScan, TaskRepairClaimGrants,
+	TaskCampaignProgressFlush,
 	TaskRebuildRising, TaskRebuildCreator, TaskRebuildRating,
 	TaskLevelBadgeCheck, TaskModerationReloadWords, TaskModerationAIReview,
 	TaskContractExpiryCheck,

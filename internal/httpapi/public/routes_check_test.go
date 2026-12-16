@@ -25,6 +25,7 @@ func TestRegisterUserRoutesNoConflict(t *testing.T) {
 	RegisterCatalog(g, Deps{})
 	RegisterUserWrites(g, Deps{})
 	RegisterStudio(g.Group("/studio"), Deps{})
+	RegisterCampaignCenter(g.Group("/campaigns"), Deps{})
 }
 
 // TestUserWriteRoutesAreRegistered 列出读者侧与创作台的期望路由。
@@ -134,7 +135,33 @@ func TestUserWriteRoutesAreRegistered(t *testing.T) {
 	}
 }
 
-// TestAuthCodeRoutesAreRegistered 守住验证码登录与推广归因的入口。
+// TestCampaignCenterRoutesAreRegistered 守住前台活动中心的路由契约。
+//
+// 这四条是活动列表、活动详情、领取与签到的全部入口，路径改错前端只会在运行期 404。
+func TestCampaignCenterRoutesAreRegistered(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/user/campaigns")
+	RegisterCampaignCenter(g, Deps{})
+
+	registered := make(map[string]bool, len(r.Routes()))
+	for _, route := range r.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+
+	want := []string{
+		"GET /api/v1/user/campaigns",
+		"GET /api/v1/user/campaigns/:code",
+		"POST /api/v1/user/campaigns/:code/claim",
+		"POST /api/v1/user/campaigns/:code/checkin",
+		"GET /api/v1/user/campaigns/:code/checkin",
+	}
+	for _, route := range want {
+		if !registered[route] {
+			t.Errorf("缺少路由 %s", route)
+		}
+	}
+}
 //
 // 这三条是登录页的全部数据入口：前端在 options 里读能力、在发码与校验里
 // 完成登录。路径改了而前端没改，表现为登录页「发不出码」，且没有任何报错
